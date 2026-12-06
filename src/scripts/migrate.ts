@@ -3,6 +3,10 @@ import path from 'node:path';
 import 'dotenv/config';
 import { Pool } from 'pg';
 
+// Arbitrary application-wide lock id. Serializes concurrent migration runners
+// (e.g. several Railpack/Railway replicas booting at once).
+const MIGRATION_LOCK_ID = 728_191_337;
+
 async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
@@ -10,7 +14,11 @@ async function main(): Promise<void> {
   const pool = new Pool({ connectionString: databaseUrl });
   const client = await pool.connect();
 
+  let locked = false;
   try {
+    await client.query('select pg_advisory_lock($1)', [MIGRATION_LOCK_ID]);
+    locked = true;
+
     await client.query(`
       create table if not exists schema_migrations (
         version text primary key,
@@ -49,6 +57,11 @@ async function main(): Promise<void> {
       }
     }
   } finally {
+    if (locked) {
+      await client
+        .query('select pg_advisory_unlock($1)', [MIGRATION_LOCK_ID])
+        .catch(() => undefined);
+    }
     client.release();
     await pool.end();
   }

@@ -53,6 +53,7 @@ npm run dev
 | `npm run dev:worker` | Worker + scheduler only |
 | `npm run build` | TypeScript build to `dist/` |
 | `npm start` | Run the built app (all roles unless `PROCESS_ROLE` is set) |
+| `npm run start:deploy` | Run migrations, then the built app (used by Railpack) |
 | `npm run start:worker` | Run the built worker process |
 | `npm run migrate` | Apply `migrations/*.sql` in order (dev, via `tsx`) |
 | `npm run migrate:prod` | Apply migrations with the compiled runner |
@@ -157,6 +158,50 @@ CPUs/disk are small: the stack idles at a few hundred MB. Keep one worker replic
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected. It decrypts refresh tokens and derives every webhook signing secret. Back it up with `POSTGRES_PASSWORD`.
 - If you already run a reverse proxy (nginx, Traefik), remove the `caddy` service and the `edge` network, and either attach `api` to the proxy's network or publish `127.0.0.1:3000:3000`. Pub/Sub still needs a public HTTPS URL.
 - Firewall: allow 22, 80, 443; do not publish 3000/5432/6379.
+
+## Deploy with Railpack (Railway)
+
+Railpack builds this repo without a Dockerfile: it detects Node, runs `npm run build`, and starts the app from `railpack.json`. It is a *builder*, not a host — use it on Railway (native) or another Railpack-enabled platform. On a bare VPS, Railpack only replaces `docker build`; you still need a container runtime, Postgres, Redis, and TLS, so `docker-compose.prod.yml` is simpler there.
+
+What changes compared with the VPS stack:
+
+- Caddy is not used; the platform terminates TLS and gives you an HTTPS domain.
+- Postgres and Redis are managed services (Railway plugins, Neon, Upstash), not containers.
+- `railpack.json` pins Node 24 and starts with `npm run start:deploy`, which applies migrations before booting. The migration runner takes a Postgres advisory lock, so several replicas can start at once.
+
+### Steps (Railway)
+
+1. Create a project from this repo. Railway uses a Dockerfile when it finds one, so in the service's **Settings → Build**, set the builder to **Railpack**.
+2. Add a Postgres and a Redis service. On the app service, add reference variables:
+   - `DATABASE_URL=${{Postgres.DATABASE_URL}}`
+   - `REDIS_URL=${{Redis.REDIS_URL}}`
+3. Generate a public domain and make its target port match `PORT`.
+4. Set the app variables:
+
+   ```dotenv
+   PORT=3000
+   PROCESS_ROLE=all
+   API_KEY=<openssl rand -hex 32>
+   TOKEN_ENCRYPTION_KEY=<openssl rand -base64 32>
+   DEFAULT_OWNER_ID=default
+
+   GOOGLE_CLIENT_ID=...
+   GOOGLE_CLIENT_SECRET=...
+   GOOGLE_REDIRECT_URI=https://<app>.up.railway.app/auth/google/callback
+
+   PUBSUB_TOPIC=projects/<project>/topics/<topic>
+   PUBSUB_VERIFY=true
+   PUBSUB_AUDIENCE=https://<app>.up.railway.app/webhook/gmail
+   PUBSUB_SERVICE_ACCOUNT=pubsub-push@<project>.iam.gserviceaccount.com
+   ```
+
+   Do not set `NODE_ENV`; Railpack sets it to `production`. The app refuses `PUBSUB_VERIFY=false` there.
+
+5. Set the healthcheck path to `/health`, deploy, then wire the Google OAuth redirect URI and Pub/Sub push endpoint to the Railway domain.
+
+`PROCESS_ROLE=all` runs API, worker, and scheduler in one service. To split them, duplicate the service from the same repo, give the copy `PROCESS_ROLE=worker`, and do not attach a public domain. If your platform has a pre-deploy/release command, you can run `node dist/scripts/migrate.js` there and set the start command back to `npm start`.
+
+Note: the Dockerfile is still used for the VPS stack; Railpack ignores it once the builder is set to Railpack.
 
 ## Google and Pub/Sub setup
 
