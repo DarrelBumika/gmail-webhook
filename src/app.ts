@@ -135,7 +135,6 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.post('/webhook/gmail', async (req, res) => {
-    console.log("BODY:", JSON.stringify(req.body));
     const verified = await deps.pubsubVerifier.verify(
       req.header('authorization'),
     );
@@ -144,41 +143,51 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
 
+    // From here on the request is really from Pub/Sub.
+    // Bad payloads can never succeed on retry, so ack (204) and drop them.
     const envelope = pubSubEnvelope.safeParse(req.body);
     if (!envelope.success) {
-      res.status(400).json({ error: 'invalid_payload' });
+      console.warn('Dropped: invalid envelope', envelope.error.issues);
+      res.status(204).end();
       return;
     }
 
     let data: unknown;
     try {
       data = JSON.parse(
-        Buffer.from(envelope.data.message.data, 'base64').toString('utf8'),
+        Buffer.from(envelope.data.message.data, 'base64url').toString('utf8'),
       );
     } catch {
-      res.status(400).json({ error: 'invalid_payload' });
+      console.warn('Dropped: message.data is not JSON');
+      res.status(204).end();
       return;
     }
 
     const parsed = pubSubData.safeParse(data);
     if (!parsed.success) {
-      res.status(400).json({ error: 'invalid_payload' });
-      return;
-    }
-
-    const mailbox = await getMailboxByEmail(
-      deps.db,
-      ownerId,
-      parsed.data.emailAddress,
-    );
-    if (!mailbox || mailbox.status !== 'active') {
-      // Ack unknown mailboxes so Pub/Sub does not retry forever.
+      console.warn('Dropped: invalid Gmail payload', parsed.error.issues);
       res.status(204).end();
       return;
     }
 
-    await enqueueSync(deps.queues, mailbox.id, 'push');
-    res.status(204).end();
+    try {
+      const mailbox = await getMailboxByEmail(
+        deps.db,
+        ownerId,
+        parsed.data.emailAddress,
+      );
+      if (!mailbox || mailbox.status !== 'active') {
+        res.status(204).end();
+        return;
+      }
+  
+      await enqueueSync(deps.queues, mailbox.id, 'push');
+      res.status(204).end();
+    } catch (err) {
+      // Temporary failure (database or queue down): a retry can help.
+      console.error('Webhook failed', err);
+      res.status(500).json({ error: 'internal_error' });
+    }
   });
 
   app.get('/mailboxes', apiKey, async (_req, res) => {
