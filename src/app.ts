@@ -45,7 +45,7 @@ const pubSubEnvelope = z.object({
 
 const pubSubData = z.object({
   emailAddress: z.string().email(),
-  historyId: z.string().min(1),
+  historyId: z.coerce.string(),
 });
 
 const targetUrlBody = z.object({
