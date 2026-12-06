@@ -12,10 +12,6 @@ export interface DeliveryJob {
   deliveryId: string;
 }
 
-export interface DiscordJob {
-  messageId: string;
-}
-
 export type SchedulerJobName =
   | 'renew-watches'
   | 'fallback-sync'
@@ -28,7 +24,6 @@ export interface SchedulerJob {
 export interface Queues {
   sync: Queue<SyncJob>;
   delivery: Queue<DeliveryJob>;
-  discord: Queue<DiscordJob>;
   scheduler: Queue<SchedulerJob>;
 }
 
@@ -40,17 +35,13 @@ export function createQueues(redis: Redis): Queues {
       prefix,
     }),
     delivery: new Queue<DeliveryJob>('delivery', {
-      connection: redis,
-      prefix,
-    }),
-    discord: new Queue<DiscordJob>('discord', {
-      connection: redis,
-      prefix,
-    }),
-    scheduler: new Queue<SchedulerJob>('scheduler', {
-      connection: redis,
-      prefix,
-    }),
+          connection: redis,
+          prefix,
+        }),
+        scheduler: new Queue<SchedulerJob>('scheduler', {
+          connection: redis,
+          prefix,
+        }),
   };
 }
 
@@ -86,24 +77,6 @@ export async function enqueueDelivery(
       jobId: `delivery-${deliveryId}-${Date.now()}`,
       attempts: 5,
       backoff: { type: 'exponential', delay: 30_000 },
-      removeOnComplete: 1000,
-      removeOnFail: 5000,
-    },
-  );
-}
-
-export async function enqueueDiscord(
-  queues: Queues,
-  messageId: string,
-): Promise<void> {
-  await queues.discord.add(
-    'notify',
-    { messageId },
-    {
-      // One notification per stored message, even if sync enqueues it twice.
-      jobId: `discord-${messageId}`,
-      attempts: 5,
-      backoff: { type: 'exponential', delay: 5_000 },
       removeOnComplete: 1000,
       removeOnFail: 5000,
     },

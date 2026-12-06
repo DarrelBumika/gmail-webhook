@@ -8,7 +8,6 @@ export interface MailboxRow {
   history_id: string;
   watch_expires_at: Date;
   last_synced_at: Date | null;
-  target_url: string | null;
   status: string;
   created_at: Date;
   updated_at: Date;
@@ -21,7 +20,6 @@ export interface PublicMailbox {
   historyId: string;
   watchExpiresAt: Date;
   lastSyncedAt: Date | null;
-  targetUrl: string | null;
   createdAt: Date;
 }
 
@@ -33,7 +31,6 @@ export function toPublicMailbox(row: MailboxRow): PublicMailbox {
     historyId: row.history_id,
     watchExpiresAt: row.watch_expires_at,
     lastSyncedAt: row.last_synced_at,
-    targetUrl: row.target_url,
     createdAt: row.created_at,
   };
 }
@@ -113,22 +110,6 @@ export async function upsertMailbox(
     ],
   );
   return rows[0];
-}
-
-export async function updateTargetUrl(
-  db: Db,
-  ownerId: string,
-  id: string,
-  targetUrl: string | null,
-): Promise<PublicMailbox | null> {
-  const { rows } = await db.query<MailboxRow>(
-    `update mailboxes
-       set target_url = $3, updated_at = now()
-     where id = $1 and owner_id = $2
-     returning *`,
-    [id, ownerId, targetUrl],
-  );
-  return rows[0] ? toPublicMailbox(rows[0]) : null;
 }
 
 export async function deleteMailbox(

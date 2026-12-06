@@ -49,7 +49,6 @@ async function main(): Promise<void> {
       pubsubVerifier,
       logger,
       stateKey,
-      webhookSecretKey: encryptionKey,
       healthCheck: async () => {
         await withTimeout(db.query('select 1'), 2000, 'database health check timed out');
         await withTimeout(redis.ping(), 2000, 'redis health check timed out');
@@ -77,7 +76,6 @@ async function main(): Promise<void> {
       cipher,
       logger,
       redis: workerRedis,
-      webhookSecretKey: encryptionKey,
     });
     await registerSchedules(queues, config);
     logger.info(
@@ -103,7 +101,6 @@ async function main(): Promise<void> {
     await Promise.all([
       queues.sync.close(),
       queues.delivery.close(),
-      queues.discord.close(),
       queues.scheduler.close(),
     ]);
     await workerRedis?.quit().catch(() => undefined);

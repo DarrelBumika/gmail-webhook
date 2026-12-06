@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   TokenCipher,
   deriveStateKey,
-  deriveWebhookSecret,
   parseEncryptionKey,
 } from '../src/crypto';
 import {
@@ -26,13 +25,6 @@ describe('TokenCipher', () => {
     const parts = encrypted.split('.');
     parts[3] = Buffer.from('tampered-ciphertext').toString('base64url');
     expect(() => cipher.decrypt(parts.join('.'))).toThrow();
-  });
-
-  it('derives stable per-mailbox webhook secrets', () => {
-    const a = deriveWebhookSecret(key, 'mailbox-a');
-    const b = deriveWebhookSecret(key, 'mailbox-b');
-    expect(a).toBe(deriveWebhookSecret(key, 'mailbox-a'));
-    expect(a).not.toBe(b);
   });
 });
 

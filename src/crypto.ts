@@ -72,12 +72,6 @@ export class TokenCipher {
   }
 }
 
-export function deriveWebhookSecret(key: Buffer, mailboxId: string): string {
-  return createHmac('sha256', key)
-    .update(`webhook:${mailboxId}`)
-    .digest('base64url');
-}
-
 export function deriveStateKey(key: Buffer): Buffer {
   return createHmac('sha256', key).update('oauth-state').digest();
 }

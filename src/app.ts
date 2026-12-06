@@ -5,7 +5,7 @@ import express, {
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
 import { z } from 'zod';
-import { deriveWebhookSecret, type TokenCipher } from './crypto';
+import type { TokenCipher } from './crypto';
 import type { Config } from './config';
 import type { Db } from './db';
 import type { GmailGateway } from './gmail/client';
@@ -14,15 +14,13 @@ import { enqueueSync, type Queues } from './queues';
 import { requireApiKey } from './security/apiKey';
 import { createOAuthState, verifyOAuthState } from './security/state';
 import type { PubSubVerifier } from './security/pubsub';
-import { assertPublicHttpsUrl } from './security/url';
-import { retryDelivery } from './services/delivery';
+import { retryDelivery } from './services/hermes';
 import {
   deleteMailbox,
   getMailboxByEmail,
   getMailboxById,
   listMailboxes,
   toPublicMailbox,
-  updateTargetUrl,
   upsertMailbox,
 } from './services/mailboxes';
 
@@ -34,10 +32,9 @@ export interface AppDeps {
   cipher: TokenCipher;
   pubsubVerifier: PubSubVerifier;
   logger: Logger;
-  stateKey: Buffer;
-  webhookSecretKey: Buffer;
-  healthCheck?: () => Promise<void>;
-}
+    stateKey: Buffer;
+    healthCheck?: () => Promise<void>;
+  }
 
 const pubSubEnvelope = z.object({
   message: z.object({ data: z.string().min(1) }),
@@ -46,10 +43,6 @@ const pubSubEnvelope = z.object({
 const pubSubData = z.object({
   emailAddress: z.string().email(),
   historyId: z.coerce.string(),
-});
-
-const targetUrlBody = z.object({
-  targetUrl: z.string().min(1).nullable(),
 });
 
 const idParam = z.object({ id: z.string().uuid() });
@@ -192,47 +185,6 @@ export function createApp(deps: AppDeps): Express {
 
   app.get('/mailboxes', apiKey, async (_req, res) => {
     res.json({ mailboxes: await listMailboxes(deps.db, ownerId) });
-  });
-
-  app.patch('/mailboxes/:id', apiKey, async (req, res) => {
-    const parsedId = idParam.safeParse(req.params);
-    const parsedBody = targetUrlBody.safeParse(req.body);
-    if (!parsedId.success || !parsedBody.success) {
-      res.status(400).json({ error: 'invalid_request' });
-      return;
-    }
-
-    const targetUrl = parsedBody.data.targetUrl;
-    if (targetUrl !== null) {
-      try {
-        await assertPublicHttpsUrl(targetUrl);
-      } catch (error) {
-        res.status(400).json({
-          error: 'invalid_target_url',
-          detail: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-    }
-
-    const mailbox = await updateTargetUrl(
-      deps.db,
-      ownerId,
-      parsedId.data.id,
-      targetUrl,
-    );
-    if (!mailbox) {
-      res.status(404).json({ error: 'not_found' });
-      return;
-    }
-
-    res.json({
-      mailbox,
-      webhookSecret:
-        mailbox.targetUrl === null
-          ? null
-          : deriveWebhookSecret(deps.webhookSecretKey, mailbox.id),
-    });
   });
 
   app.delete('/mailboxes/:id', apiKey, async (req, res) => {

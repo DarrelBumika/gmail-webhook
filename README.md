@@ -1,38 +1,102 @@
-# Gmail Webhook Backend
+# Gmail → Hermes bridge
 
-Receives Gmail inbox change notifications through Google Pub/Sub, stores new message metadata in Postgres, and forwards signed events to one HTTPS webhook per mailbox.
+Receives Gmail inbox change notifications through Google Pub/Sub, stores new message metadata in Postgres, and forwards every new message to a Hermes agent webhook. Hermes owns the notification rules: it sees the event, decides whether the user should be notified, and can be asked in chat to change those rules at any time.
 
-Implements the v1 scope in [PRD Gmail Webhook Backend.md](./PRD%20Gmail%20Webhook%20Backend.md).
+This is the current direction. The PRD in this repo describes the original forwarding v1; the reliable Gmail sync/delivery plumbing is unchanged, but the delivery target is Hermes.
 
 ## Architecture
 
 - `src/app.ts` — Express API. Verifies the Pub/Sub OIDC token, finds the mailbox, and queues a sync before returning `204`.
-- `src/queues.ts` — BullMQ queues and job options. One `sync:<mailboxId>` job id coalesces repeated pushes; sync jobs for the same mailbox cannot run concurrently.
-- `src/services/sync.ts` — reads Gmail history, fetches message metadata, inserts with `ON CONFLICT (mailbox_id, gmail_message_id) DO NOTHING`, and creates deliveries.
-- `src/services/delivery.ts` — POSTs signed JSON to the target URL, retries 5 times with exponential backoff, and records attempts/errors.
-- `src/services/discord.ts` — optional: posts a plain message to one Discord channel through your bot for each new email (own `discord` queue, 5 retries; independent of webhook delivery).
+- `src/queues.ts` — BullMQ queues and job options. One `sync-<mailboxId>` job id coalesces repeated pushes; sync jobs for the same mailbox cannot run concurrently.
+- `src/services/sync.ts` — reads Gmail history, fetches message metadata, inserts with `ON CONFLICT (mailbox_id, gmail_message_id) DO NOTHING`, and creates one delivery per new message.
+- `src/services/hermes.ts` — POSTs a signed JSON event to the Hermes webhook, retries transient failures, and records delivery status/attempts.
+- `src/security/hermesSignature.ts` — Hermes generic webhook V2 signing (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`).
 - `src/services/watch.ts` — renews Gmail watches for all active mailboxes.
 - `src/workers/index.ts` — workers plus the scheduler (watch renewal, 15-minute fallback sync, pending-delivery sweep).
-- `migrations/001_init.sql` — schema and indexes.
+- `migrations/001_init.sql` — base schema.
+- `migrations/002_hermes_bridge.sql` — drops the old per-mailbox `target_url` column.
 - `docker-compose.prod.yml` / `Caddyfile` — VPS stack with Caddy TLS; Postgres and Redis stay internal.
 
-## Discord notifications (optional)
+## Hermes bridge
 
-Each newly stored email posts a short message to a Discord channel using your bot:
+Each new inbox message is posted to the Hermes webhook as a JSON event. Hermes runs its agent against that event and decides what to do; this bridge does not filter, summarize, or apply rules itself. That keeps notification logic in Hermes, where you can change it by asking the agent.
+
+Flow:
 
 ```
-📧 New email to me@example.com
-From: Alice <alice@example.com>
-Subject: Hello
-> First line of the email...
+Gmail Pub/Sub push
+  → /webhook/gmail (verify OIDC, queue sync)
+  → sync worker: Gmail history → messages + deliveries
+  → delivery worker: POST signed event to Hermes
+  → Hermes agent: decide, summarize, forward, or ignore per its rules
 ```
 
-1. Create an application at the [Discord Developer Portal](https://discord.com/developers/applications), add a **Bot**, and copy its token.
-2. Invite it to your server (OAuth2 → URL Generator → scope `bot`) and make sure it has **View Channel** and **Send Messages** on the target channel.
-3. Enable Developer Mode in Discord, right-click the channel → **Copy Channel ID**.
-4. Set `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` in `.env` and restart. Leave them empty to keep Discord off.
+### Configure the Hermes route
 
-Notes: it works with or without a webhook target URL. `DISCORD_INCLUDE_SNIPPET=false` sends only sender and subject. Mentions and link previews are disabled, and email text is escaped. Bad token, channel, or permissions (400/401/403/404) fail without retrying; rate limits and 5xx retry with backoff. Only mail that arrives after you enable it is announced.
+The bridge expects a route named `gmail-new-email` at:
+
+```
+http://127.0.0.1:8644/webhooks/gmail-new-email
+```
+
+Set `HERMES_WEBHOOK_SECRET` in `.env` to the HMAC secret of that route, then restart the bridge. If the route uses `INSECURE_NO_AUTH` and is bound to loopback, leave `HERMES_WEBHOOK_SECRET` empty. The bridge signs with Hermes generic webhook V2:
+
+```
+X-Webhook-Signature-V2: <hex HMAC-SHA256>
+X-Webhook-Timestamp: <unix seconds>
+```
+
+The MAC is over `${timestamp}.${rawBody}` with `HERMES_WEBHOOK_SECRET`.
+
+If the route is new, it can be created with the Hermes CLI (use whatever delivery target you normally use for replies):
+
+```bash
+hermes webhook subscribe gmail-new-email \
+  --secret 'your-long-random-secret' \
+  --prompt 'A new email arrived for {mailbox.email}. From: {message.sender}. Subject: {message.subject}. Snippet: {message.snippet}. Decide whether the user should be notified. If so, send a short summary. Remember and apply the user notification rules for future emails.' \
+  --deliver telegram --deliver-chat-id '<chat-id>'
+```
+
+Check the route with `hermes webhook list` and keep its secret in sync with this service. If you can't read the existing route's secret, recreate the route with `--secret` set to a value you choose and put that value in `HERMES_WEBHOOK_SECRET`. If the route has an `events` allowlist, make sure it includes `message.received`. A 401/404 from Hermes means the secret or route name is wrong; the delivery is marked failed without wasting retries.
+
+### What Hermes receives
+
+```json
+{
+  "event": "message.received",
+  "deliveryId": "22222222-2222-4222-8222-222222222222",
+  "mailbox": { "id": "11111111-1111-4111-8111-111111111111", "email": "me@example.com" },
+  "message": {
+    "id": "18f0...",
+    "sender": "Alice <alice@example.com>",
+    "subject": "Hello",
+    "snippet": "First line of the email...",
+    "receivedAt": "2026-12-06T10:00:00.000Z"
+  }
+}
+```
+
+This is metadata only: sender, subject, Gmail snippet, and receive time. There is no body or attachment content.
+
+### Asking Hermes to change the rules
+
+Talk to Hermes in its normal chat. For example:
+
+- "Only notify me for emails from people on my work list."
+- "Ignore newsletters and automated receipts."
+- "When an email mentions an invoice, summarize the amount and vendor."
+- "What rules are active for new Gmail notifications?"
+
+Hermes can update its route prompt/filters or remember the rule for future runs. The bridge keeps forwarding every new message; it does not maintain a rules table. If you later want filtering to happen before Hermes (so agent runs are not spent on ignored mail), that is a deliberate bridge-side change and can be added.
+
+### Delivery reliability
+
+- Existing installs: run `npm run migrate` (or the compose `migrate` service) once so `002_hermes_bridge.sql` drops the old per-mailbox `target_url` column. The code no longer reads or writes it.
+- Each new message gets one `deliveries` row and is retried up to 5 times with exponential backoff on network errors, 429, or 5xx.
+- 400/401/403/404/413/422 are treated as permanent misconfiguration and fail immediately.
+- Hermes returning `202` means the agent run was admitted; that is a successful delivery.
+- Failed deliveries are recorded with the last error. Re-enqueue one with `POST /deliveries/:id/retry`.
+- A Hermes outage does not lose the message from Postgres, but the bridge will not retry a delivery after 5 attempts; inspect and retry failed rows.
 
 ## Requirements
 
@@ -174,7 +238,7 @@ CPUs/disk are small: the stack idles at a few hundred MB. Keep one worker replic
 ### Notes
 
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, and `PUBSUB_AUDIENCE` from `DOMAIN`/`POSTGRES_*`/`REDIS_PASSWORD`. Change the domain in `.env`, not inside the compose file.
-- `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected. It decrypts refresh tokens and derives every webhook signing secret. Back it up with `POSTGRES_PASSWORD`.
+- `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected. It decrypts refresh tokens. Back it up with `POSTGRES_PASSWORD`.
 - If you already run a reverse proxy (nginx, Traefik), remove the `caddy` service and the `edge` network, and either attach `api` to the proxy's network or publish `127.0.0.1:3000:3000`. Pub/Sub still needs a public HTTPS URL.
 - Firewall: allow 22, 80, 443; do not publish 3000/5432/6379.
 
@@ -216,7 +280,7 @@ Cloudflare only fronts Traefik here; the origin still serves the real certificat
 
 ### Backups
 
-Enable **Volume Backups** for `postgres-data` (destination: S3/R2). `redis-data` holds only queues — losing it drops in-flight jobs, and Pub/Sub plus the fallback sync and delivery sweep re-enqueue from Postgres. Back up `TOKEN_ENCRYPTION_KEY` with the database: it decrypts every refresh token and derives the webhook signing secrets.
+Enable **Volume Backups** for `postgres-data` (destination: S3/R2). `redis-data` holds only queues — losing it drops in-flight jobs, and Pub/Sub plus the fallback sync and delivery sweep re-enqueue from Postgres. Back up `TOKEN_ENCRYPTION_KEY` with the database: it decrypts every refresh token.
 
 ## Deploy with Railpack (Railway)
 
@@ -274,13 +338,7 @@ Note: the Dockerfile is still used for the VPS stack; Railpack ignores it once t
    ```bash
    curl -H "x-api-key: $API_KEY" -L "https://<your-host>/auth/google"
    ```
-8. Set its target URL:
-   ```bash
-   curl -X PATCH "https://<your-host>/mailboxes/<id>" \
-     -H "x-api-key: $API_KEY" -H "content-type: application/json" \
-     -d '{"targetUrl":"https://example.com/gmail-events"}'
-   ```
-   The response includes `webhookSecret`, used to verify signatures.
+8. The bridge now forwards every new message to Hermes; there is no per-mailbox target URL to set. Make sure the Hermes route `gmail-new-email` is live and its HMAC secret matches `HERMES_WEBHOOK_SECRET` in this service's environment.
 
 ## API
 
@@ -291,7 +349,6 @@ Note: the Dockerfile is still used for the VPS stack; Railpack ignores it once t
 | `GET /auth/google/callback` | signed state | Save tokens, start watch, queue initial sync |
 | `POST /webhook/gmail` | Pub/Sub OIDC JWT | Queue a sync; always acks unknown mailboxes |
 | `GET /mailboxes` | API key | List mailboxes (tokens omitted) |
-| `PATCH /mailboxes/:id` | API key | Set `targetUrl` (`null` disables) |
 | `DELETE /mailboxes/:id` | API key | Stop watch, revoke token, delete mailbox and data |
 | `POST /deliveries/:id/retry` | API key | Re-enqueue a delivery |
 
@@ -316,13 +373,7 @@ Each delivery is a JSON `POST`:
 }
 ```
 
-Headers: `x-webhook-id`, `x-webhook-timestamp` (Unix seconds), and `x-webhook-signature: sha256=<hex>`. The signature is HMAC-SHA256 over `` `${timestamp}.${rawBody}` `` using the mailbox's `webhookSecret`.
-
-```js
-const expected = `sha256=${createHmac('sha256', secret)
-  .update(`${timestamp}.${rawBody}`)
-  .digest('hex')}`;
-```
+Headers: `x-request-id` (the delivery id), `x-webhook-timestamp` (Unix seconds), and `x-webhook-signature-v2: <hex>`. The signature is HMAC-SHA256 over `` `${timestamp}.${rawBody}` `` using `HERMES_WEBHOOK_SECRET`, in Hermes generic webhook V2 format.
 
 Verify against the raw request body before JSON parsing, and reject stale timestamps.
 
@@ -331,9 +382,9 @@ Verify against the raw request body before JSON parsing, and reject stale timest
 - The push handler acknowledges only after the sync job is queued, so Pub/Sub retries a `5xx` but not a duplicate message.
 - `messages` is unique on `(mailbox_id, gmail_message_id)`; forwarding is at-least-once, not exactly-once.
 - A Gmail `404` from `history.list` triggers a fallback `messages.list` since `last_synced_at`; the profile `historyId` is read before listing so messages arriving mid-resync are replayed and deduplicated.
-- `SYNC_CONCURRENCY` controls how many mailboxes sync in parallel. The stable `sync:<mailboxId>` job id guarantees one sync per mailbox at a time.
-- Keep `TOKEN_ENCRYPTION_KEY` stable. The per-mailbox webhook secret is derived from it; rotating the key changes all signing secrets and makes stored refresh tokens unreadable.
-- Target URLs must be public HTTPS. They are checked when set and again before each send; redirects are not followed.
+- `SYNC_CONCURRENCY` controls how many mailboxes sync in parallel. The stable `sync-<mailboxId>` job id guarantees one sync per mailbox at a time.
+- Keep `TOKEN_ENCRYPTION_KEY` stable. It decrypts stored refresh tokens; rotating it makes them unreadable. Hermes is signed with the separate `HERMES_WEBHOOK_SECRET`.
+- `HERMES_WEBHOOK_URL` is a trusted local/HTTPS endpoint; requests are signed with `HERMES_WEBHOOK_SECRET` and redirects are not followed. There is no per-message target URL to validate.
 - `PUBSUB_VERIFY=false` disables JWT verification and is rejected in production. Use it only for local testing.
 - The process is single-owner: `DEFAULT_OWNER_ID` owns all mailboxes. Multi-user support is out of scope for v1.
 

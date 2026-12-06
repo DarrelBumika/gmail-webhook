@@ -39,7 +39,6 @@ function mailbox(overrides: Partial<MailboxRow> = {}): MailboxRow {
     history_id: '100',
     watch_expires_at: new Date('2026-12-31T00:00:00Z'),
     last_synced_at: null,
-    target_url: null,
     status: 'active',
     created_at: new Date('2026-01-01T00:00:00Z'),
     updated_at: new Date('2026-01-01T00:00:00Z'),
@@ -58,13 +57,12 @@ function createDb(row: MailboxRow | null): Db {
     if (sql.includes('order by created_at')) {
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
-    if (sql.startsWith('update mailboxes') && sql.includes('target_url')) {
-      const updated = row
-        ? { ...row, target_url: (params?.[2] as string | null) ?? null }
-        : null;
-      return { rows: updated ? [updated] : [], rowCount: updated ? 1 : 0 };
+    if (sql.startsWith('update deliveries d')) {
+      return { rows: [{ id: params?.[0] }], rowCount: 1 };
     }
-    if (sql.startsWith('select * from mailboxes where id = $1 and owner_id = $2')) {
+    if (
+      sql.startsWith('select * from mailboxes where id = $1 and owner_id = $2')
+    ) {
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
     if (sql.startsWith('delete from mailboxes')) {
@@ -72,9 +70,6 @@ function createDb(row: MailboxRow | null): Db {
     }
     if (sql.startsWith('insert into mailboxes')) {
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
-    }
-    if (sql.startsWith('update deliveries d')) {
-      return { rows: [{ id: params?.[0] }], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   });
@@ -160,7 +155,6 @@ function build(options: {
     pubsubVerifier,
     logger: createLogger('silent', 'test'),
     stateKey: deriveStateKey(key),
-    webhookSecretKey: key,
   });
 
   return { app, syncAdd, deliveryAdd, stopWatch, revokeToken, gmail };
@@ -197,6 +191,7 @@ describe('app', () => {
 
     expect(response.body.mailboxes[0].email).toBe('user@example.com');
     expect(response.body.mailboxes[0].encrypted_refresh_token).toBeUndefined();
+    expect(response.body.mailboxes[0].targetUrl).toBeUndefined();
   });
 
   it('rejects an invalid Pub/Sub token', async () => {
@@ -220,7 +215,7 @@ describe('app', () => {
     expect(syncAdd).toHaveBeenCalledWith(
       'sync-mailbox',
       { mailboxId: MAILBOX_ID, reason: 'push' },
-      expect.objectContaining({ jobId: `sync:${MAILBOX_ID}` }),
+      expect.objectContaining({ jobId: `sync-${MAILBOX_ID}` }),
     );
   });
 
@@ -234,34 +229,14 @@ describe('app', () => {
     expect(syncAdd).not.toHaveBeenCalled();
   });
 
-  it('rejects malformed Pub/Sub data', async () => {
-    const { app } = build({ verified: true });
+  it('acks and drops malformed Pub/Sub data', async () => {
+    const { app, syncAdd } = build({ verified: true });
     await request(app)
       .post('/webhook/gmail')
       .set('authorization', 'Bearer good')
       .send({ message: { data: 'not-json' } })
-      .expect(400);
-  });
-
-  it('sets a public HTTPS target and returns the signing secret', async () => {
-    const { app } = build({});
-    const response = await request(app)
-      .patch(`/mailboxes/${MAILBOX_ID}`)
-      .set('x-api-key', config.API_KEY)
-      .send({ targetUrl: 'https://8.8.8.8/hook' })
-      .expect(200);
-
-    expect(response.body.mailbox.targetUrl).toBe('https://8.8.8.8/hook');
-    expect(response.body.webhookSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  });
-
-  it('rejects a private target URL', async () => {
-    const { app } = build({});
-    await request(app)
-      .patch(`/mailboxes/${MAILBOX_ID}`)
-      .set('x-api-key', config.API_KEY)
-      .send({ targetUrl: 'https://127.0.0.1/hook' })
-      .expect(400);
+      .expect(204);
+    expect(syncAdd).not.toHaveBeenCalled();
   });
 
   it('retries a delivery', async () => {
@@ -314,7 +289,7 @@ describe('app', () => {
     expect(syncAdd).toHaveBeenCalledWith(
       'sync-mailbox',
       { mailboxId: MAILBOX_ID, reason: 'manual' },
-      expect.objectContaining({ jobId: `sync:${MAILBOX_ID}` }),
+      expect.objectContaining({ jobId: `sync-${MAILBOX_ID}` }),
     );
   });
 

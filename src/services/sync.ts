@@ -3,7 +3,7 @@ import type { TokenCipher } from '../crypto';
 import type { GmailGateway } from '../gmail/client';
 import { isGmailNotFound } from '../gmail/parse';
 import type { Logger } from '../logger';
-import { enqueueDelivery, enqueueDiscord, type Queues } from '../queues';
+import { enqueueDelivery, type Queues } from '../queues';
 import { mapWithConcurrency } from '../util';
 import { getMailboxByIdAnyOwner, type MailboxRow } from './mailboxes';
 
@@ -13,8 +13,6 @@ export interface SyncDeps {
   gmail: GmailGateway;
   queues: Queues;
   logger: Logger;
-  /** Queue a Discord notification for each newly stored message. */
-  discordEnabled?: boolean;
 }
 
 export interface SyncResult {
@@ -92,20 +90,6 @@ export async function syncMailbox(
     await enqueueDelivery(deps.queues, deliveryId);
   }
 
-  if (deps.discordEnabled) {
-    for (const messageId of stored.storedMessageIds) {
-      try {
-        await enqueueDiscord(deps.queues, messageId);
-      } catch (error) {
-        // A Discord problem must not fail the sync or block webhook delivery.
-        deps.logger.error(
-          { err: error, messageId },
-          'could not enqueue discord notification',
-        );
-      }
-    }
-  }
-
   deps.logger.info(
     {
       mailboxId,
@@ -167,11 +151,9 @@ async function storeMessages(
   mailbox: MailboxRow,
   refreshToken: string,
   messageIds: readonly string[],
-): Promise<{ inserted: number; deliveryIds: string[]; storedMessageIds: string[] }> {
+): Promise<{ inserted: number; deliveryIds: string[] }> {
   let inserted = 0;
   const deliveryIds: string[] = [];
-  const storedMessageIds: string[] = [];
-  const shouldDeliver = mailbox.target_url !== null;
 
   await mapWithConcurrency(
     messageIds,
@@ -185,7 +167,7 @@ async function storeMessages(
 
       const { rows } = await deps.db.query<{
         message_id: string;
-        delivery_id: string | null;
+        delivery_id: string;
       }>(
         `with inserted as (
            insert into messages
@@ -195,13 +177,12 @@ async function storeMessages(
            returning id
          ), delivery as (
            insert into deliveries (message_id)
-           select id from inserted where $7::boolean
-           on conflict (message_id) do nothing
+           select id from inserted
            returning id
          )
          select inserted.id as message_id, delivery.id as delivery_id
          from inserted
-         left join delivery on true`,
+         join delivery on true`,
         [
           mailbox.id,
           metadata.gmailMessageId,
@@ -209,17 +190,15 @@ async function storeMessages(
           metadata.subject,
           metadata.snippet,
           metadata.receivedAt,
-          shouldDeliver,
         ],
       );
 
       const row = rows[0];
       if (!row) return;
       inserted += 1;
-      storedMessageIds.push(row.message_id);
-      if (row.delivery_id) deliveryIds.push(row.delivery_id);
+      deliveryIds.push(row.delivery_id);
     },
   );
 
-  return { inserted, deliveryIds, storedMessageIds };
+  return { inserted, deliveryIds };
 }

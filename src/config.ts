@@ -29,20 +29,21 @@ const envSchema = z
     PUBSUB_AUDIENCE: z.string().url().optional(),
     PUBSUB_SERVICE_ACCOUNT: z.string().email().optional(),
 
-    // Optional Discord notifications. Set both token and channel to enable.
-    DISCORD_BOT_TOKEN: z.string().min(1).optional(),
-    DISCORD_CHANNEL_ID: z
+    HERMES_WEBHOOK_URL: z
       .string()
-      .regex(/^\d{17,20}$/, 'must be a Discord channel id (snowflake)')
-      .optional(),
-    DISCORD_INCLUDE_SNIPPET: booleanString
-      .default('true')
-      .transform((value) => value === 'true'),
+      .url()
+      .default('http://127.0.0.1:8644/webhooks/gmail-new-email'),
+    HERMES_WEBHOOK_SECRET: z
+      .string()
+      .min(16)
+      .or(z.literal(''))
+      .optional()
+      .transform((value) => (value === '' ? undefined : value)),
+    HERMES_DELIVERY_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
 
     PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
     SYNC_CONCURRENCY: z.coerce.number().int().positive().default(1),
     DELIVERY_CONCURRENCY: z.coerce.number().int().positive().default(5),
-    DELIVERY_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
 
     WATCH_RENEW_CRON: z.string().min(1).default('0 3 * * *'),
     FALLBACK_SYNC_CRON: z.string().min(1).default('*/15 * * * *'),
@@ -56,11 +57,22 @@ const envSchema = z
         message: 'must be true in production',
       });
     }
-    if (Boolean(value.DISCORD_BOT_TOKEN) !== Boolean(value.DISCORD_CHANNEL_ID)) {
+    try {
+      const hermesUrl = new URL(value.HERMES_WEBHOOK_URL);
+      const hostname = hermesUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      const loopback = ['127.0.0.1', 'localhost', '::1'].includes(hostname);
+      if (hermesUrl.protocol === 'http:' && !loopback) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['HERMES_WEBHOOK_URL'],
+          message: 'must use HTTPS unless it points to loopback',
+        });
+      }
+    } catch {
       ctx.addIssue({
         code: 'custom',
-        path: ['DISCORD_CHANNEL_ID'],
-        message: 'DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID must be set together',
+        path: ['HERMES_WEBHOOK_URL'],
+        message: 'must be a valid URL',
       });
     }
     if (!value.PUBSUB_VERIFY) return;
