@@ -55,13 +55,17 @@ function createDb(row: MailboxRow, queries: Array<{ sql: string; params?: unknow
 function createQueues(): {
   queues: Queues;
   deliveryAdd: ReturnType<typeof vi.fn>;
+  discordAdd: ReturnType<typeof vi.fn>;
 } {
+  const discordAdd = vi.fn(async () => ({}));
   const deliveryAdd = vi.fn(async () => ({}));
   return {
     deliveryAdd,
+    discordAdd,
     queues: {
       sync: { add: vi.fn() },
       delivery: { add: deliveryAdd },
+      discord: { add: discordAdd },
       scheduler: { upsertJobScheduler: vi.fn() },
     } as unknown as Queues,
   };
@@ -129,6 +133,32 @@ describe('syncMailbox', () => {
       entry.sql.startsWith('update mailboxes'),
     );
     expect(update?.params).toEqual([row.id, '101']);
+  });
+
+  it('queues one Discord notification per new message when enabled', async () => {
+    const row = mailbox(null);
+    const { queues, discordAdd } = createQueues();
+    const gmail = {
+      listHistory: vi.fn(async () => ({
+        messageIds: ['a', 'b'],
+        historyId: '101',
+      })),
+      getMessage: vi.fn(async (_t: string, id: string) => metadata(id)),
+    } as unknown as GmailGateway;
+
+    await syncMailbox(
+      {
+        db: createDb(row, []),
+        cipher,
+        gmail,
+        queues,
+        logger: createLogger('silent', 'test'),
+        discordEnabled: true,
+      },
+      row.id,
+    );
+
+    expect(discordAdd).toHaveBeenCalledTimes(2);
   });
 
   it('falls back after a stale history id and reads the profile first', async () => {

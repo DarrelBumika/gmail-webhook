@@ -103,6 +103,7 @@ async function main(): Promise<void> {
     await Promise.all([
       queues.sync.close(),
       queues.delivery.close(),
+      queues.discord.close(),
       queues.scheduler.close(),
     ]);
     await workerRedis?.quit().catch(() => undefined);

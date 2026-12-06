@@ -7,6 +7,7 @@ import type { Logger } from '../logger';
 import {
   enqueueSync,
   type DeliveryJob,
+  type DiscordJob,
   type Queues,
   type SchedulerJob,
   type SyncJob,
@@ -16,6 +17,7 @@ import {
   deliverWebhook,
   enqueueDueDeliveries,
 } from '../services/delivery';
+import { sendDiscordNotification } from '../services/discord';
 import { listActiveMailboxIds } from '../services/mailboxes';
 import { syncMailbox } from '../services/sync';
 import { renewWatches } from '../services/watch';
@@ -33,6 +35,9 @@ export interface WorkerDeps {
 
 export function createWorkers(deps: WorkerDeps): Worker[] {
   const prefix = 'gmail-webhook';
+  const discordConfigured = Boolean(
+    deps.config.DISCORD_BOT_TOKEN && deps.config.DISCORD_CHANNEL_ID,
+  );
 
   const sync = new Worker<SyncJob>(
     'sync',
@@ -44,6 +49,7 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
           gmail: deps.gmail,
           queues: deps.queues,
           logger: deps.logger,
+          discordEnabled: discordConfigured,
         },
         job.data.mailboxId,
       );
@@ -79,6 +85,31 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
       concurrency: deps.config.DELIVERY_CONCURRENCY,
     },
   );
+
+  const discord = discordConfigured
+    ? new Worker<DiscordJob>(
+        'discord',
+        async (job) => {
+          await sendDiscordNotification(
+            {
+              db: deps.db,
+              logger: deps.logger,
+              botToken: deps.config.DISCORD_BOT_TOKEN!,
+              channelId: deps.config.DISCORD_CHANNEL_ID!,
+              includeSnippet: deps.config.DISCORD_INCLUDE_SNIPPET,
+              timeoutMs: deps.config.DELIVERY_TIMEOUT_MS,
+            },
+            job.data.messageId,
+          );
+        },
+        {
+          connection: deps.redis,
+          prefix,
+          // Discord rate limits per channel; keep this serial and ordered.
+          concurrency: 1,
+        },
+      )
+    : undefined;
 
   const scheduler = new Worker<SchedulerJob>(
     'scheduler',
@@ -121,7 +152,9 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
     },
   );
 
-  for (const worker of [sync, delivery, scheduler]) {
+  const workers = [sync, delivery, scheduler, ...(discord ? [discord] : [])];
+
+  for (const worker of workers) {
     worker.on('failed', (job: Job | undefined, error) => {
       deps.logger.error(
         { err: error, queue: worker.name, jobId: job?.id },
@@ -130,5 +163,5 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
     });
   }
 
-  return [sync, delivery, scheduler];
+  return workers;
 }

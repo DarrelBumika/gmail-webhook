@@ -48,4 +48,17 @@ describe('loadConfig', () => {
       }),
     ).toThrow(/GOOGLE_REDIRECT_URI/);
   });
+
+  it('leaves Discord off by default and requires token and channel together', () => {
+    expect(loadConfig(base).DISCORD_BOT_TOKEN).toBeUndefined();
+    expect(() =>
+      loadConfig({ ...base, DISCORD_BOT_TOKEN: 'token' }),
+    ).toThrow(/DISCORD_CHANNEL_ID/);
+    const config = loadConfig({
+      ...base,
+      DISCORD_BOT_TOKEN: 'token',
+      DISCORD_CHANNEL_ID: '123456789012345678',
+    });
+    expect(config.DISCORD_INCLUDE_SNIPPET).toBe(true);
+  });
 });

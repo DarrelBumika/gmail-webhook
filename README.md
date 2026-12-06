@@ -10,10 +10,29 @@ Implements the v1 scope in [PRD Gmail Webhook Backend.md](./PRD%20Gmail%20Webhoo
 - `src/queues.ts` — BullMQ queues and job options. One `sync:<mailboxId>` job id coalesces repeated pushes; sync jobs for the same mailbox cannot run concurrently.
 - `src/services/sync.ts` — reads Gmail history, fetches message metadata, inserts with `ON CONFLICT (mailbox_id, gmail_message_id) DO NOTHING`, and creates deliveries.
 - `src/services/delivery.ts` — POSTs signed JSON to the target URL, retries 5 times with exponential backoff, and records attempts/errors.
+- `src/services/discord.ts` — optional: posts a plain message to one Discord channel through your bot for each new email (own `discord` queue, 5 retries; independent of webhook delivery).
 - `src/services/watch.ts` — renews Gmail watches for all active mailboxes.
 - `src/workers/index.ts` — workers plus the scheduler (watch renewal, 15-minute fallback sync, pending-delivery sweep).
 - `migrations/001_init.sql` — schema and indexes.
 - `docker-compose.prod.yml` / `Caddyfile` — VPS stack with Caddy TLS; Postgres and Redis stay internal.
+
+## Discord notifications (optional)
+
+Each newly stored email posts a short message to a Discord channel using your bot:
+
+```
+📧 New email to me@example.com
+From: Alice <alice@example.com>
+Subject: Hello
+> First line of the email...
+```
+
+1. Create an application at the [Discord Developer Portal](https://discord.com/developers/applications), add a **Bot**, and copy its token.
+2. Invite it to your server (OAuth2 → URL Generator → scope `bot`) and make sure it has **View Channel** and **Send Messages** on the target channel.
+3. Enable Developer Mode in Discord, right-click the channel → **Copy Channel ID**.
+4. Set `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` in `.env` and restart. Leave them empty to keep Discord off.
+
+Notes: it works with or without a webhook target URL. `DISCORD_INCLUDE_SNIPPET=false` sends only sender and subject. Mentions and link previews are disabled, and email text is escaped. Bad token, channel, or permissions (400/401/403/404) fail without retrying; rate limits and 5xx retry with backoff. Only mail that arrives after you enable it is announced.
 
 ## Requirements
 

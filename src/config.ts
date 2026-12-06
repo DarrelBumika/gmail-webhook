@@ -29,6 +29,16 @@ const envSchema = z
     PUBSUB_AUDIENCE: z.string().url().optional(),
     PUBSUB_SERVICE_ACCOUNT: z.string().email().optional(),
 
+    // Optional Discord notifications. Set both token and channel to enable.
+    DISCORD_BOT_TOKEN: z.string().min(1).optional(),
+    DISCORD_CHANNEL_ID: z
+      .string()
+      .regex(/^\d{17,20}$/, 'must be a Discord channel id (snowflake)')
+      .optional(),
+    DISCORD_INCLUDE_SNIPPET: booleanString
+      .default('true')
+      .transform((value) => value === 'true'),
+
     PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
     SYNC_CONCURRENCY: z.coerce.number().int().positive().default(1),
     DELIVERY_CONCURRENCY: z.coerce.number().int().positive().default(5),
@@ -44,6 +54,13 @@ const envSchema = z
         code: 'custom',
         path: ['PUBSUB_VERIFY'],
         message: 'must be true in production',
+      });
+    }
+    if (Boolean(value.DISCORD_BOT_TOKEN) !== Boolean(value.DISCORD_CHANNEL_ID)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DISCORD_CHANNEL_ID'],
+        message: 'DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID must be set together',
       });
     }
     if (!value.PUBSUB_VERIFY) return;

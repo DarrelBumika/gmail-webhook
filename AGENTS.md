@@ -32,6 +32,7 @@ Keep `vitest.config.mts` as `.mts`: the package is CommonJS, so a `.ts` config t
 - `src/workers/index.ts` — BullMQ workers and scheduler handlers.
 - `src/services/sync.ts` — Gmail history sync, fallback resync, message/delivery persistence.
 - `src/services/delivery.ts` — signed outbound POSTs, retries, manual retry, sweep.
+- `src/services/discord.ts` — optional Discord channel notification per new message; enabled only when `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` are both set.
 - `src/services/watch.ts` — Gmail watch renewal.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
 - `src/security/` — OAuth state, API key, Pub/Sub OIDC verification, SSRF URL checks, HMAC signing.
@@ -53,4 +54,5 @@ Keep `vitest.config.mts` as `.mts`: the package is CommonJS, so a `.ts` config t
 - Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, and `PUBSUB_AUDIENCE` from `.env` values; edit `x-app-env`, not per-service copies. Migrations run as the one-shot `migrate` profile service, not on container start.
 - Railpack/Railway boots run migrations on start (`start:deploy`), so `src/scripts/migrate.ts` holds a `pg_advisory_lock`; keep it safe for concurrent replicas. Railway prefers the Dockerfile until the builder is switched to Railpack.
 - Dokploy boots also migrate on start (both `api` and `worker`), which the advisory lock makes safe. Dokploy writes the Environment tab to `.env` next to the compose file; the stack loads it with `env_file` and still derives the URLs from `DOMAIN`. Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
+- Discord notifications use their own `discord` queue with job id `discord:<messageId>`, enqueued from sync for every newly inserted message (not tied to `deliveries`, so they work without a target URL). Enqueue failures are logged and never fail the sync. Always send `allowed_mentions: {parse: []}` and escape email text.
 - Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages/deliveries.
