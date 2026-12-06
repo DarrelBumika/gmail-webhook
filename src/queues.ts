@@ -64,7 +64,7 @@ export async function enqueueSync(
     { mailboxId, reason },
     {
       // The same id coalesces repeated push notifications while one is pending.
-      jobId: `sync:${mailboxId}`,
+      jobId: `sync-${mailboxId}`,
       attempts: 5,
       backoff: { type: 'exponential', delay: 30_000 },
       removeOnComplete: true,
@@ -83,7 +83,7 @@ export async function enqueueDelivery(
     {
       // Delivery ids are intentionally unique per trigger so a manual retry is
       // not swallowed by a recently failed job with the same id.
-      jobId: `delivery:${deliveryId}:${Date.now()}`,
+      jobId: `delivery-${deliveryId}-${Date.now()}`,
       attempts: 5,
       backoff: { type: 'exponential', delay: 30_000 },
       removeOnComplete: 1000,
@@ -101,7 +101,7 @@ export async function enqueueDiscord(
     { messageId },
     {
       // One notification per stored message, even if sync enqueues it twice.
-      jobId: `discord:${messageId}`,
+      jobId: `discord-${messageId}`,
       attempts: 5,
       backoff: { type: 'exponential', delay: 5_000 },
       removeOnComplete: 1000,
