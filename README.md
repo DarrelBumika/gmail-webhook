@@ -159,6 +159,46 @@ CPUs/disk are small: the stack idles at a few hundred MB. Keep one worker replic
 - If you already run a reverse proxy (nginx, Traefik), remove the `caddy` service and the `edge` network, and either attach `api` to the proxy's network or publish `127.0.0.1:3000:3000`. Pub/Sub still needs a public HTTPS URL.
 - Firewall: allow 22, 80, 443; do not publish 3000/5432/6379.
 
+## Deploy on Dokploy (Cloudflare DNS)
+
+`docker-compose.dokploy.yml` is the same stack without Caddy: Dokploy's Traefik terminates TLS and routes the domain. Postgres and Redis are still containers with named volumes, so Dokploy's Volume Backups can snapshot them.
+
+Differences from the VPS file:
+
+- No `caddy` service, no published ports, no custom networks. Add the domain in Dokploy and it injects the Traefik labels plus its network.
+- Migrations run on start (`node dist/scripts/migrate.js && node dist/server.js`). The advisory lock makes it safe when `api` and `worker` restart together.
+- Postgres/Redis are not published, so they are only reachable inside the compose project.
+
+### Create the service
+
+1. **Create → Compose**, source: your Git repo. Compose Path: `./docker-compose.dokploy.yml`. Compose Type: Docker Compose.
+2. **Environment** tab: paste `.env.production.example` and fill it in. Dokploy writes these to a `.env` next to the compose file, which the file loads via `env_file`. `DOMAIN=gmail-events.example.com` (hostname only) is required; `GOOGLE_REDIRECT_URI` and `PUBSUB_AUDIENCE` are derived from it.
+3. **Domains** tab: Add Domain → host `gmail-events.example.com`, service `api`, container port `3000`, HTTPS on, Let's Encrypt. Ports 80/443 on the VPS must be reachable by Traefik.
+4. Deploy. Then verify:
+
+   ```bash
+   curl -fsS https://gmail-events.example.com/health   # {"status":"ok"}
+   ```
+
+5. Wire Google Cloud exactly as in [Google Cloud wiring](#google-cloud-wiring-for-the-deployed-host). The OAuth redirect URI and the Pub/Sub push endpoint/OIDC audience are `https://<DOMAIN>/...`.
+
+Keep `worker` at one replica: it owns the cron schedules (watch renewal, fallback sync, delivery sweep).
+
+### Cloudflare settings that matter
+
+Cloudflare only fronts Traefik here; the origin still serves the real certificate.
+
+- **SSL/TLS mode: Full (strict).** Not Flexible — Traefik redirects HTTP to HTTPS, so Flexible loops and the OAuth callback fails. Also turn off "Automatic HTTPS Rewrites" only if you see mixed-content noise; it does not matter for API traffic.
+- **First certificate.** Traefik solves the HTTP-01 challenge on port 80. If the record is proxied and "Always Use HTTPS" is on, Cloudflare answers the challenge with a redirect before Traefik ever sees it. Either add the record as **DNS only** (grey cloud), deploy, confirm `https://<DOMAIN>/health` works, then switch to **Proxied** — or keep it proxied and turn "Always Use HTTPS" off until the certificate exists.
+- **Do not challenge Pub/Sub.** Bot Fight Mode, "Under Attack Mode", and WAF managed challenges return an HTML page instead of a `204`, so Pub/Sub retries forever. Disable Bot Fight Mode for the zone or add a WAF *skip* rule for path `/webhook/gmail` (also `/auth/` and `/health`).
+- **No Cloudflare Access** on `/webhook/gmail` or `/auth/google/callback`; Google cannot complete an interactive login.
+- Cloudflare does not modify the POST body, so OIDC signature checks and HMAC signing over `rawBody` still work. The 100 s proxy timeout is irrelevant: the webhook acks in under 2 s.
+- With the record proxied, you can restrict inbound 80/443 on the VPS to Cloudflare's published IP ranges. If you use a **Cloudflare Tunnel** instead, remove the `expose` from `api` and point the tunnel at `api:3000`; nothing else changes.
+
+### Backups
+
+Enable **Volume Backups** for `postgres-data` (destination: S3/R2). `redis-data` holds only queues — losing it drops in-flight jobs, and Pub/Sub plus the fallback sync and delivery sweep re-enqueue from Postgres. Back up `TOKEN_ENCRYPTION_KEY` with the database: it decrypts every refresh token and derives the webhook signing secrets.
+
 ## Deploy with Railpack (Railway)
 
 Railpack builds this repo without a Dockerfile: it detects Node, runs `npm run build`, and starts the app from `railpack.json`. It is a *builder*, not a host — use it on Railway (native) or another Railpack-enabled platform. On a bare VPS, Railpack only replaces `docker build`; you still need a container runtime, Postgres, Redis, and TLS, so `docker-compose.prod.yml` is simpler there.

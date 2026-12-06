@@ -1,0 +1,107 @@
+# Dokploy deployment. Differences from docker-compose.prod.yml:
+# - No Caddy: Dokploy's Traefik terminates TLS.
+# - No published ports: add a domain in Dokploy (service "api", container port 3000).
+# - Migrations run on container start instead of a one-shot service.
+# - No custom networks, so Dokploy can attach its own (and Isolated Deployments work).
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+# URLs are derived from DOMAIN/POSTGRES_*/REDIS_PASSWORD in Dokploy's Environment tab.
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://${POSTGRES_USER:-gmail}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gmail_webhook}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
+  GOOGLE_REDIRECT_URI: https://${DOMAIN:?set DOMAIN}/auth/google/callback
+  PUBSUB_AUDIENCE: https://${DOMAIN:?set DOMAIN}/webhook/gmail
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  env_file:
+    - .env
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  # Advisory-locked, so api and worker can both run this safely.
+  command: ['sh', '-c', 'node dist/scripts/migrate.js && node dist/server.js']
+  logging: *logging
+  stop_grace_period: 30s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gmail_webhook}
+      POSTGRES_USER: ${POSTGRES_USER:-gmail}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" ping | grep -q PONG',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      PROCESS_ROLE: api
+      PORT: '3000'
+    expose:
+      - '3000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    <<: *app
+    environment:
+      <<: *app-env
+      PROCESS_ROLE: worker
+
+volumes:
+  # Named volumes so Dokploy Volume Backups can snapshot them.
+  postgres-data:
+  redis-data:

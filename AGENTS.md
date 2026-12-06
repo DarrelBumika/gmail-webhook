@@ -37,6 +37,7 @@ Keep `vitest.config.mts` as `.mts`: the package is CommonJS, so a `.ts` config t
 - `src/security/` — OAuth state, API key, Pub/Sub OIDC verification, SSRF URL checks, HMAC signing.
 - `migrations/001_init.sql` — schema; `src/scripts/migrate.ts` is the runner.
 - `docker-compose.prod.yml`, `Caddyfile`, `.env.production.example` — VPS stack: Postgres, Redis, API, worker, Caddy TLS. Only Caddy publishes ports; the `migrate` service runs under the `tools` profile.
+- `docker-compose.dokploy.yml` — Dokploy stack: no Caddy, no published ports or custom networks (Dokploy injects Traefik labels and its network), migrations on start. `api` exposes 3000 for the Dokploy domain mapping.
 - `railpack.json` — Railpack/Railway build: pins Node 24 and starts with `npm run start:deploy` (migrate, then serve). Ignored by the Docker build.
 - `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail for `app`, plus `sync`, `delivery`, `config`, `crypto`, `security`); keep it service-free.
 
@@ -51,4 +52,5 @@ Keep `vitest.config.mts` as `.mts`: the package is CommonJS, so a `.ts` config t
 - Refresh tokens are AES-256-GCM encrypted. Keep `TOKEN_ENCRYPTION_KEY` stable; rotating it breaks tokens and signing secrets.
 - Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, and `PUBSUB_AUDIENCE` from `.env` values; edit `x-app-env`, not per-service copies. Migrations run as the one-shot `migrate` profile service, not on container start.
 - Railpack/Railway boots run migrations on start (`start:deploy`), so `src/scripts/migrate.ts` holds a `pg_advisory_lock`; keep it safe for concurrent replicas. Railway prefers the Dockerfile until the builder is switched to Railpack.
+- Dokploy boots also migrate on start (both `api` and `worker`), which the advisory lock makes safe. Dokploy writes the Environment tab to `.env` next to the compose file; the stack loads it with `env_file` and still derives the URLs from `DOMAIN`. Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
 - Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages/deliveries.

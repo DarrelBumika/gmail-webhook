@@ -139,9 +139,15 @@ services:
     logging: *logging
 
 volumes:
+  # The only source of truth: mailboxes, message metadata, deliveries.
   postgres-data:
+  # BullMQ queues. Losing it drops queued jobs, not stored data; Pub/Sub retries
+  # and the 15-minute fallback/sweep re-enqueue work from Postgres.
   redis-data:
+  # Caddy's ACME account keys and issued certificates. Re-issued if lost, but
+  # Let's Encrypt rate limits make keeping it worthwhile.
   caddy-data:
+  # Caddy's autosaved runtime config; regenerated from Caddyfile on start.
   caddy-config:
 
 networks:
