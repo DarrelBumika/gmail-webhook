@@ -135,6 +135,7 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.post('/webhook/gmail', async (req, res) => {
+    console.log("BODY:", JSON.stringify(req.body));
     const verified = await deps.pubsubVerifier.verify(
       req.header('authorization'),
     );
