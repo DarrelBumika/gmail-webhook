@@ -2,6 +2,26 @@ import { z } from 'zod';
 
 const booleanString = z.enum(['true', 'false']);
 
+const LOCAL_OR_DOCKER_HOSTS = new Set([
+  'host.docker.internal',
+  'host.containers.internal',
+]);
+
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return ['127.0.0.1', 'localhost', '::1'].includes(host);
+}
+
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (isLoopbackHost(host) || LOCAL_OR_DOCKER_HOSTS.has(host)) return true;
+
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!ipv4) return false;
+  const [a, b] = ipv4.slice(1).map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -59,13 +79,15 @@ const envSchema = z
     }
     try {
       const hermesUrl = new URL(value.HERMES_WEBHOOK_URL);
-      const hostname = hermesUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-      const loopback = ['127.0.0.1', 'localhost', '::1'].includes(hostname);
-      if (hermesUrl.protocol === 'http:' && !loopback) {
+      if (
+        hermesUrl.protocol === 'http:' &&
+        !isLocalOrPrivateHost(hermesUrl.hostname)
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['HERMES_WEBHOOK_URL'],
-          message: 'must use HTTPS unless it points to loopback',
+          message:
+            'must use HTTPS unless it points to loopback, a private network, or a Docker host alias',
         });
       }
     } catch {

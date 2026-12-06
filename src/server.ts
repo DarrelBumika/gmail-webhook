@@ -1,8 +1,9 @@
 import 'dotenv/config';
+import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { Worker } from 'bullmq';
 import { createApp } from './app';
-import { loadConfig } from './config';
+import { isLoopbackHost, loadConfig, type Config } from './config';
 import {
   parseEncryptionKey,
   TokenCipher,
@@ -14,12 +15,26 @@ import { createLogger } from './logger';
 import { createQueues, registerSchedules } from './queues';
 import { createRedis } from './redis';
 import { createPubSubVerifier } from './security/pubsub';
+import type { Logger } from './logger';
 import { withTimeout } from './util';
 import { createWorkers } from './workers';
+
+function logHermesStartupWarning(config: Config, logger: Logger): void {
+  if (!(existsSync('/.dockerenv') || existsSync('/.containerenv'))) return;
+  const url = new URL(config.HERMES_WEBHOOK_URL);
+  if (!isLoopbackHost(url.hostname)) return;
+  logger.warn(
+    { hermesOrigin: url.origin },
+    'HERMES_WEBHOOK_URL uses loopback inside a container; 127.0.0.1 is this container. ' +
+      'Set a host-reachable URL (for example host.docker.internal) or a compose service name, ' +
+      'and make sure Hermes listens on 0.0.0.0.',
+  );
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.LOG_LEVEL, config.NODE_ENV);
+  logHermesStartupWarning(config, logger);
 
   const encryptionKey = parseEncryptionKey(config.TOKEN_ENCRYPTION_KEY);
   const cipher = new TokenCipher(encryptionKey);

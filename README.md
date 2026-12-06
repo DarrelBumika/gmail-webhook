@@ -39,6 +39,8 @@ The bridge expects a route named `gmail-new-email` at:
 http://127.0.0.1:8644/webhooks/gmail-new-email
 ```
 
+This is the default when the bridge runs outside Docker. In the Docker stack, `127.0.0.1` is the worker container, so set the host-reachable address instead; see [Hermes on the Docker host](#hermes-on-the-docker-host) below.
+
 Set `HERMES_WEBHOOK_SECRET` in `.env` to the HMAC secret of that route, then restart the bridge. If the route uses `INSECURE_NO_AUTH` and is bound to loopback, leave `HERMES_WEBHOOK_SECRET` empty. The bridge signs with Hermes generic webhook V2:
 
 ```
@@ -215,6 +217,41 @@ Then authorize a mailbox from your machine:
 curl -H "x-api-key: $API_KEY" -L "https://<DOMAIN>/auth/google"
 ```
 
+### Hermes on the Docker host
+
+Inside a container, `127.0.0.1` is that container. If Hermes runs on the same VPS as a host process, the worker must use a host-reachable address:
+
+```dotenv
+HERMES_WEBHOOK_URL=http://host.docker.internal:8644/webhooks/gmail-new-email
+```
+
+The production compose file adds `host.docker.internal:host-gateway` to the worker so the name resolves on Linux. Docker Desktop already provides `host.docker.internal`. Hermes must be listening on a non-loopback address (for example `0.0.0.0:8644` or the host's LAN IP), not only `127.0.0.1`: a loopback-only listener is not reachable from the container. Check with `ss -ltnp 'sport = :8644'` on the host; if it shows `127.0.0.1:8644`, Hermes needs a non-loopback bind or a host-side proxy.
+
+If Hermes cannot bind outside loopback, run a host-side proxy on another port, for example:
+
+```bash
+sudo socat TCP-LISTEN:8645,fork,reuseaddr,bind=0.0.0.0 TCP:127.0.0.1:8644
+```
+
+and set `HERMES_WEBHOOK_URL=http://host.docker.internal:8645/webhooks/gmail-new-email`. Running the bridge with host networking also works but bypasses the internal network isolation, so treat it as a last resort.
+
+If Hermes is another container, use its service name instead, for example `http://hermes:8644/webhooks/gmail-new-email`, and make sure it listens on `0.0.0.0` inside its container. If it is on a different Docker network, attach the worker and Hermes to a shared network.
+
+Verify from the worker:
+
+```bash
+docker compose -f docker-compose.prod.yml exec worker \
+  node -e "fetch('http://host.docker.internal:8644/').then(r => console.log('reachable', r.status)).catch(e => { console.error(e.cause?.code || e.message); process.exit(1) })"
+```
+
+Any HTTP status means the bridge can reach Hermes. `ECONNREFUSED` means the address/port is not accepting connections; `ENOTFOUND` means the hostname does not resolve. If the delivery already failed, retry it with the API key:
+
+```bash
+curl -X POST -H "x-api-key: $API_KEY" https://$DOMAIN/deliveries/<delivery-id>/retry
+```
+
+For Dokploy, `host.docker.internal` may not resolve. Use the host's reachable address or run Hermes as a service on the same Dokploy network; the same loopback rule applies.
+
 ### Day-to-day
 
 ```bash
@@ -264,6 +301,8 @@ Differences from the VPS file:
    ```
 
 5. Wire Google Cloud exactly as in [Google Cloud wiring](#google-cloud-wiring-for-the-deployed-host). The OAuth redirect URI and the Pub/Sub push endpoint/OIDC audience are `https://<DOMAIN>/...`.
+
+If Hermes runs on the Dokploy host, `host.docker.internal` may not resolve. Set the host's reachable address or run Hermes as a service on the same Dokploy network. Remember that `127.0.0.1` inside the worker container is the container, not the host.
 
 Keep `worker` at one replica: it owns the cron schedules (watch renewal, fallback sync, delivery sweep).
 
@@ -384,7 +423,7 @@ Verify against the raw request body before JSON parsing, and reject stale timest
 - A Gmail `404` from `history.list` triggers a fallback `messages.list` since `last_synced_at`; the profile `historyId` is read before listing so messages arriving mid-resync are replayed and deduplicated.
 - `SYNC_CONCURRENCY` controls how many mailboxes sync in parallel. The stable `sync-<mailboxId>` job id guarantees one sync per mailbox at a time.
 - Keep `TOKEN_ENCRYPTION_KEY` stable. It decrypts stored refresh tokens; rotating it makes them unreadable. Hermes is signed with the separate `HERMES_WEBHOOK_SECRET`.
-- `HERMES_WEBHOOK_URL` is a trusted local/HTTPS endpoint; requests are signed with `HERMES_WEBHOOK_SECRET` and redirects are not followed. There is no per-message target URL to validate.
+- `HERMES_WEBHOOK_URL` is a trusted local/private/Docker endpoint; requests are signed with `HERMES_WEBHOOK_SECRET` and redirects are not followed. There is no per-message target URL to validate.
 - `PUBSUB_VERIFY=false` disables JWT verification and is rejected in production. Use it only for local testing.
 - The process is single-owner: `DEFAULT_OWNER_ID` owns all mailboxes. Multi-user support is out of scope for v1.
 

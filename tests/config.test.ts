@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from '../src/config';
+import { isLoopbackHost, loadConfig } from '../src/config';
 
 const base = {
   NODE_ENV: 'test',
@@ -73,12 +73,36 @@ describe('loadConfig', () => {
     ).toBeUndefined();
   });
 
-  it('requires HTTPS for a non-loopback Hermes URL', () => {
+  it('allows HTTP for Docker host aliases and private Hermes hosts', () => {
+    const dockerUrl =
+      'http://host.docker.internal:8644/webhooks/gmail-new-email';
+    expect(
+      loadConfig({ ...base, HERMES_WEBHOOK_URL: dockerUrl }).HERMES_WEBHOOK_URL,
+    ).toBe(dockerUrl);
+
+    for (const url of [
+      'http://192.168.1.50:8644/webhooks/gmail-new-email',
+      'http://172.17.0.1:8644/webhooks/gmail-new-email',
+      'http://10.0.0.5:8644/webhooks/gmail-new-email',
+    ]) {
+      expect(() => loadConfig({ ...base, HERMES_WEBHOOK_URL: url })).not.toThrow();
+    }
+  });
+
+  it('requires HTTPS for a public Hermes URL', () => {
     expect(() =>
       loadConfig({ ...base, HERMES_WEBHOOK_URL: 'http://hermes.example.com/hook' }),
     ).toThrow(/HTTPS/);
     expect(() =>
       loadConfig({ ...base, HERMES_WEBHOOK_URL: 'https://hermes.example.com/hook' }),
     ).not.toThrow();
+  });
+
+  it('recognizes loopback Hermes hosts', () => {
+    expect(isLoopbackHost('127.0.0.1')).toBe(true);
+    expect(isLoopbackHost('localhost')).toBe(true);
+    expect(isLoopbackHost('[::1]')).toBe(true);
+    expect(isLoopbackHost('192.168.1.50')).toBe(false);
+    expect(isLoopbackHost('host.docker.internal')).toBe(false);
   });
 });

@@ -103,6 +103,10 @@ services:
     environment:
       <<: *app-env
       PROCESS_ROLE: worker
+    # Linux: resolve host.docker.internal to the Docker host. Docker Desktop
+    # already provides this name. Hermes must listen on a non-loopback address.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     # Gmail API calls and outbound webhooks need internet egress.
     networks:
       - internal
