@@ -25,7 +25,7 @@ interface DeliveryContext {
 }
 
 export interface HermesPayload {
-  event: 'message.received';
+  event_type: 'message.received';
   deliveryId: string;
   mailbox: { id: string; email: string };
   message: {
@@ -41,7 +41,7 @@ export function buildHermesPayload(
   delivery: DeliveryContext,
 ): HermesPayload {
   return {
-    event: 'message.received',
+    event_type: 'message.received',
     deliveryId: delivery.id,
     mailbox: { id: delivery.mailbox_id, email: delivery.email },
     message: {

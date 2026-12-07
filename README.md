@@ -65,7 +65,7 @@ Check the route with `hermes webhook list` and keep its secret in sync with this
 
 ```json
 {
-  "event": "message.received",
+  "event_type": "message.received",
   "deliveryId": "22222222-2222-4222-8222-222222222222",
   "mailbox": { "id": "11111111-1111-4111-8111-111111111111", "email": "me@example.com" },
   "message": {
@@ -399,7 +399,7 @@ Each delivery is a JSON `POST`:
 
 ```json
 {
-  "event": "message.received",
+  "event_type": "message.received",
   "deliveryId": "…",
   "mailbox": { "id": "…", "email": "user@example.com" },
   "message": {

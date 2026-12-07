@@ -100,7 +100,7 @@ describe('deliverHermes', () => {
     ).toBe(true);
 
     const payload = JSON.parse(init.body);
-    expect(payload.event).toBe('message.received');
+    expect(payload.event_type).toBe('message.received');
     expect(payload.deliveryId).toBe('delivery-1');
     expect(payload.mailbox.email).toBe('user@example.com');
     expect(payload.message.id).toBe('gmail-1');
