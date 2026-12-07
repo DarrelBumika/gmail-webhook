@@ -18,6 +18,8 @@ interface ContextRow {
   subject: string;
   snippet: string;
   received_at: Date;
+  body_text: string;
+  body_truncated: boolean;
 }
 
 function deliveryRow(overrides: Partial<ContextRow> = {}): ContextRow {
@@ -31,6 +33,8 @@ function deliveryRow(overrides: Partial<ContextRow> = {}): ContextRow {
     subject: 'Hello',
     snippet: '...',
     received_at: new Date('2026-01-01T00:00:00Z'),
+    body_text: 'Full body text',
+    body_truncated: false,
     ...overrides,
   };
 }
@@ -107,13 +111,15 @@ describe('deliverHermes', () => {
     expect(payload.message.sender).toBe('Alice <alice@example.com>');
     expect(payload.message.subject).toBe('Hello');
     expect(payload.message.receivedAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(payload.message.body).toEqual({ text: 'Full body text', truncated: false });
+    expect(init.body).toContain('Full body text');
 
     expect(updates[0].sql).toContain("status = 'delivered'");
     expect(updates[0].params?.[1]).toBe(1);
   });
 
   it('sends without a signature when no secret is configured', async () => {
-    const { db } = createDb(deliveryRow());
+    const { db } = createDb(deliveryRow({ body_truncated: true }));
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 202,
@@ -135,10 +141,13 @@ describe('deliverHermes', () => {
 
     const [, init] = fetchMock.mock.calls[0] as unknown as [
       string,
-      { headers: Record<string, string> },
+      { headers: Record<string, string>; body: string },
     ];
     expect(init.headers['x-webhook-signature-v2']).toBeUndefined();
     expect(init.headers['x-webhook-timestamp']).toBeUndefined();
+
+    const payload = JSON.parse(init.body);
+    expect(payload.message.body.truncated).toBe(true);
   });
 
   it('does not resend an already delivered or failed delivery', async () => {

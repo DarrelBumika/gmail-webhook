@@ -2,9 +2,9 @@ import { google, type gmail_v1 } from 'googleapis';
 import type { Config } from '../config';
 import {
   collectHistoryMessageIds,
-  extractMessageMetadata,
+  extractMessage,
   isGmailNotFound,
-  type MessageMetadata,
+  type MessageContent,
 } from './parse';
 
 export interface OAuthTokens {
@@ -41,7 +41,7 @@ export interface GmailGateway {
     pageToken?: string,
   ): Promise<HistoryPage>;
   listMessagesAfter(refreshToken: string, after: Date): Promise<string[]>;
-  getMessage(refreshToken: string, id: string): Promise<MessageMetadata | null>;
+  getMessage(refreshToken: string, id: string): Promise<MessageContent | null>;
 }
 
 const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -170,14 +170,15 @@ export function createGmailGateway(config: Config): GmailGateway {
     async getMessage(refreshToken, id) {
       const gmail = clientFor(refreshToken);
       try {
+        // `full` costs the same quota as `metadata` and carries the body.
+        // Attachments are skipped by the parser, not fetched.
         const { data } = await gmail.users.messages.get({
           userId: 'me',
           id,
-          format: 'metadata',
-          metadataHeaders: ['From', 'Subject', 'Date'],
+          format: 'full',
         });
         if (!data.labelIds?.includes('INBOX')) return null;
-        return extractMessageMetadata(data);
+        return extractMessage(data, config.MESSAGE_BODY_MAX_CHARS);
       } catch (error) {
         if (isGmailNotFound(error)) return null;
         throw error;

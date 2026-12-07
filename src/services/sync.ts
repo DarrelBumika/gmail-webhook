@@ -171,8 +171,9 @@ async function storeMessages(
       }>(
         `with inserted as (
            insert into messages
-             (mailbox_id, gmail_message_id, sender, subject, snippet, received_at)
-           values ($1, $2, $3, $4, $5, $6)
+             (mailbox_id, gmail_message_id, sender, subject, snippet,
+              received_at, body_text, body_truncated)
+           values ($1, $2, $3, $4, $5, $6, $7, $8)
            on conflict (mailbox_id, gmail_message_id) do nothing
            returning id
          ), delivery as (
@@ -190,6 +191,8 @@ async function storeMessages(
           metadata.subject,
           metadata.snippet,
           metadata.receivedAt,
+          metadata.bodyText,
+          metadata.bodyTruncated,
         ],
       );
 

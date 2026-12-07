@@ -22,6 +22,8 @@ interface DeliveryContext {
   subject: string;
   snippet: string;
   received_at: Date;
+  body_text: string;
+  body_truncated: boolean;
 }
 
 export interface HermesPayload {
@@ -34,6 +36,7 @@ export interface HermesPayload {
     subject: string;
     snippet: string;
     receivedAt: string;
+    body: { text: string; truncated: boolean };
   };
 }
 
@@ -50,6 +53,10 @@ export function buildHermesPayload(
       subject: delivery.subject,
       snippet: delivery.snippet,
       receivedAt: delivery.received_at.toISOString(),
+      body: {
+        text: delivery.body_text,
+        truncated: delivery.body_truncated,
+      },
     },
   };
 }
@@ -74,7 +81,9 @@ export async function deliverHermes(
             m.sender,
             m.subject,
             m.snippet,
-            m.received_at
+            m.received_at,
+            m.body_text,
+            m.body_truncated
        from deliveries d
        join messages m on m.id = d.message_id
        join mailboxes mb on mb.id = m.mailbox_id

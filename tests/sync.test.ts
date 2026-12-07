@@ -72,6 +72,8 @@ function metadata(id: string) {
     subject: `Subject ${id}`,
     snippet: `Snippet ${id}`,
     receivedAt: new Date('2026-01-02T00:00:00Z'),
+    bodyText: `Body ${id}`,
+    bodyTruncated: false,
   };
 }
 
@@ -122,6 +124,12 @@ describe('syncMailbox', () => {
     expect(result).toEqual({ mode: 'history', inserted: 3 });
     expect(getMessage).toHaveBeenCalledTimes(3);
     expect(deliveryAdd).toHaveBeenCalledTimes(3);
+
+    const insert = queries.find((entry) =>
+      entry.sql.startsWith('with inserted as'),
+    );
+    expect(insert?.params?.[6]).toMatch(/^Body /);
+    expect(insert?.params?.[7]).toBe(false);
 
     const update = queries.find((entry) =>
       entry.sql.startsWith('update mailboxes'),

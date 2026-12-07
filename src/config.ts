@@ -64,6 +64,8 @@ const envSchema = z
     PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
     SYNC_CONCURRENCY: z.coerce.number().int().positive().default(1),
     DELIVERY_CONCURRENCY: z.coerce.number().int().positive().default(5),
+    // Cap applied when the body is extracted, so stored rows stay bounded.
+    MESSAGE_BODY_MAX_CHARS: z.coerce.number().int().positive().default(20_000),
 
     WATCH_RENEW_CRON: z.string().min(1).default('0 3 * * *'),
     FALLBACK_SYNC_CRON: z.string().min(1).default('*/15 * * * *'),
