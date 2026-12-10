@@ -86,6 +86,13 @@ services:
       <<: *app-env
       PROCESS_ROLE: api
       PORT: '3000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     # Loopback only: the host reverse proxy reaches it, the internet does not.
     ports:
       - '127.0.0.1:${API_PORT:-3000}:3000'
@@ -110,15 +117,23 @@ services:
     environment:
       <<: *app-env
       PROCESS_ROLE: worker
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     # Gmail API calls and outbound AI/Discord requests need internet egress.
     networks:
       - internal
       - edge
 
-  # One-shot schema migration: docker compose --profile tools run --rm migrate
+  # One-shot schema migration. Compose runs it before api/worker on every
+  # `up -d` and waits for it to exit 0; if it fails, neither starts.
+  # Manual/debug override: docker compose -f docker-compose.prod.yml run --rm migrate
   migrate:
     <<: *app
-    profiles: ['tools']
     restart: 'no'
     environment:
       <<: *app-env

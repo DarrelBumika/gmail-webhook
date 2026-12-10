@@ -252,9 +252,11 @@ Deploy a version by setting `IMAGE_TAG` in `.env`, for example `IMAGE_TAG=sha-ab
 
 ```bash
 docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
 docker compose -f docker-compose.prod.yml up -d
 ```
+
+Migrations run automatically before api/worker on `up -d`; if the one-shot
+`migrate` fails, they do not start.
 
 The package is private by default. On the VPS, authenticate once with a GitHub PAT that has `read:packages`:
 
@@ -288,14 +290,19 @@ openssl rand -base64 32 # TOKEN_ENCRYPTION_KEY
 
 The image must exist in GHCR: push to `main` or create a `v*` tag so CI publishes it. To deploy a local build instead, tag it and set `IMAGE_REPO`/`IMAGE_TAG` accordingly.
 
-Apply the schema, then start the stack:
+Start the stack (migrations apply automatically):
 
 ```bash
 docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
 ```
+
+Migrations run automatically before api/worker via the one-shot `migrate`
+service; if it fails, api and worker will not start, so check
+`docker compose -f docker-compose.prod.yml logs migrate`. To run migrations
+by hand for debugging, use
+`docker compose -f docker-compose.prod.yml run --rm migrate`.
 
 Verify:
 
@@ -318,7 +325,6 @@ docker compose -f docker-compose.prod.yml ps
 git pull
 # Set IMAGE_TAG to the release or sha in .env
 docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
 docker compose -f docker-compose.prod.yml up -d
 
 # Postgres backup
@@ -332,7 +338,7 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, and `DASHBOARD_URL` from `.env` values; edit `x-app-env`, not per-service copies.
 - Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. Pin `IMAGE_TAG` to a release tag or commit sha.
-- Migrations run as the one-shot `migrate` service under the `tools` profile, not on container start.
+- Migrations run automatically as the one-shot `migrate` service before api/worker on every `up -d`; it is idempotent and exits 0 when there is nothing to apply. If it fails, api and worker do not start, so check `docker compose -f docker-compose.prod.yml logs migrate`. To run them by hand (debugging), use `docker compose -f docker-compose.prod.yml run --rm migrate`.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
 - If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API already joins it.
 - Firewall: allow 22, 80, 443 to the proxy. The API port binds to loopback, and Postgres/Redis are never published.
@@ -358,7 +364,7 @@ Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudf
 
 ## API
 
-Send the API key as `x-api-key: <key>` or `Authorization: Bearer *** for programmatic access. Dashboard pages authenticate with the session cookie; the API key never reaches the browser.
+Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for programmatic access. Dashboard pages authenticate with the session cookie; the API key never reaches the browser.
 
 | Method and path | Auth | Purpose |
 | --- | --- | --- |

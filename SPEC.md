@@ -267,7 +267,7 @@ Defaults and descriptions are in [README.md](README.md#configuration).
 Only two targets are supported:
 
 1. **Local:** Postgres and Redis from `docker-compose.yml`, backend via `npm run dev`, dashboard via `npm run dev:dashboard`.
-2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, and worker. The dashboard is built into the API image and served under `/dashboard`; the API publishes the single loopback port for an external HTTPS reverse proxy. The stack does not terminate TLS itself. Migrations run as a one-shot `tools` profile service.
+2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, and worker. The dashboard is built into the API image and served under `/dashboard`; the API publishes the single loopback port for an external HTTPS reverse proxy. The stack does not terminate TLS itself. Migrations run automatically as a one-shot `migrate` service that api/worker wait for; a failure blocks startup.
 
 `railpack.json` and `docker-compose.dokploy.yml` are deleted, along with the `start:deploy` script. Railway and Dokploy configuration and instructions are removed; the README states that local and Docker are the only supported targets.
 
@@ -278,7 +278,7 @@ Reverse proxy routing on `DOMAIN`:
 
 ## 16. Migration notes
 
-`004_ai_discord.sql` must run before deploying the new pipeline:
+Migrations are applied by `src/scripts/migrate.ts` (compiled to `dist/scripts/migrate.js`) before api/worker start. It records applied filenames in a `schema_migrations` table, runs each file in a transaction, and serializes concurrent runners with a Postgres advisory lock, so re-running it (including on every `up -d`) applies only new files and exits 0 when there is nothing to apply. `004_ai_discord.sql` must run before deploying the new pipeline:
 
 - Extend the delivery status check with `skipped`.
 - Add AI and Discord columns.
@@ -287,6 +287,8 @@ Reverse proxy routing on `DOMAIN`:
 - Mark existing `pending` deliveries as `failed` with `last_error = 'legacy hermes delivery'` and clear `next_retry_at`, so old mail is never posted to Discord.
 
 Existing `delivered` and `failed` rows stay as history. No backfill of AI or Discord fields.
+
+The runner is idempotent and safe to run repeatedly; `docker compose -f docker-compose.prod.yml run --rm migrate` remains available for manual/debug runs.
 
 ## 17. Milestones
 
