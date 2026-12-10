@@ -267,14 +267,14 @@ Defaults and descriptions are in [README.md](README.md#configuration).
 Only two targets are supported:
 
 1. **Local:** Postgres and Redis from `docker-compose.yml`, backend via `npm run dev`, dashboard via `npm run dev:dashboard`.
-2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, worker, dashboard, and Caddy. Only Caddy publishes ports. Migrations run as a one-shot `tools` profile service.
+2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, worker, and dashboard. The API and dashboard publish loopback ports for an external HTTPS reverse proxy; the stack does not terminate TLS itself. Migrations run as a one-shot `tools` profile service.
 
 `railpack.json` and `docker-compose.dokploy.yml` are deleted, along with the `start:deploy` script. Railway and Dokploy configuration and instructions are removed; the README states that local and Docker are the only supported targets.
 
-Caddy routing:
+Reverse proxy routing on `DOMAIN`:
 
-- `/dashboard*` → `dashboard:3001`
-- everything else → `api:3000`
+- `/dashboard*` → `127.0.0.1:3001` (dashboard)
+- everything else → `127.0.0.1:3000` (API)
 
 ## 16. Migration notes
 
@@ -296,7 +296,7 @@ Existing `delivered` and `failed` rows stay as history. No backfill of AI or Dis
 | M2 Pipeline | AI client, Discord client, delivery state machine, worker wiring, Hermes removal | New mail reaches Discord in a hermetic pipeline test | Done |
 | M3 API surface | Monitoring, settings, AI dry-run, Discord status/test, resync, OAuth redirect | Endpoint tests pass; dashboard can be built against the API | Done |
 | M4 Dashboard | Next.js app, login, overview, mailboxes, prompt, activity, Discord pages | `npm run check:dashboard` passes; pages work against the API | Done |
-| M5 Deployment | Compose, Caddy, Dockerfiles, env examples, delete Railway/Dokploy/Railpack | `docker compose config` is valid; stack boots on a clean host | Done |
+| M5 Deployment | Compose, reverse proxy routing, Dockerfiles, env examples, delete Railway/Dokploy/Railpack | `docker compose config` is valid; stack boots on a clean host | Done |
 | M6 Quality | Tests, comment sweep, README/SPEC/AGENTS alignment | `npm run check` and `npm run check:dashboard` are green | Done |
 
 ## 18. Risks
@@ -311,7 +311,7 @@ Existing `delivered` and `failed` rows stay as history. No backfill of AI or Dis
 | Refresh tokens expire in Google Testing status | Reconnect from the dashboard |
 | Dashboard password brute force | Strong password requirement, timing-safe compare, in-memory throttle |
 | Legacy pending deliveries posted after switch | Migration marks them failed |
-| Dashboard and API share a domain | Caddy path routing with Next `basePath`; single cookie scope |
+| Dashboard and API share a domain | Reverse proxy path routing with Next `basePath`; single cookie scope |
 | Next.js build and image size | Standalone output, separate image, isolated dependencies |
 
 ## 19. Out of scope and open questions

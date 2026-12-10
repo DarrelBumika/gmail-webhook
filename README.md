@@ -224,9 +224,20 @@ Migration `004_ai_discord.sql` marks deliveries left pending by the old bridge a
 
 ## Docker deployment
 
-`docker-compose.prod.yml` runs Postgres, Redis, the API, the worker, the dashboard, and Caddy for automatic HTTPS. Only Caddy publishes ports; Postgres and Redis stay on an internal network.
+`docker-compose.prod.yml` runs Postgres, Redis, the API, the worker, and the dashboard. It does not ship a TLS proxy: the API and dashboard bind to loopback (`127.0.0.1:3000` and `127.0.0.1:3001`), and you put an HTTPS reverse proxy in front. Postgres and Redis stay on an internal network.
 
-You need a host with Docker Engine + Compose v2, a DNS `A`/`AAAA` record for `DOMAIN`, and inbound TCP 80/443 (443/UDP optional).
+You need a host with Docker Engine + Compose v2, a DNS `A`/`AAAA` record for `DOMAIN`, an HTTPS reverse proxy on that host, and inbound TCP 80/443 to the proxy.
+
+### Reverse proxy routing
+
+The proxy terminates TLS for `https://$DOMAIN` and routes:
+
+| Path | Upstream |
+| --- | --- |
+| `/dashboard*` | `http://127.0.0.1:3001` |
+| everything else | `http://127.0.0.1:3000` |
+
+`DOMAIN` only feeds public URLs (`GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`), so the proxy must serve exactly that hostname over HTTPS. Set `API_PORT` or `DASHBOARD_PORT` in `.env` if the defaults collide with something else on the host.
 
 ### First deploy
 
@@ -264,13 +275,13 @@ curl -i "https://$DOMAIN/mailboxes"                 # 401 without the API key
 curl -fsS "https://$DOMAIN/dashboard/login" >/dev/null
 ```
 
-Caddy routes `/dashboard*` to the dashboard and everything else to the API. The OAuth redirect and Pub/Sub endpoint stay on the API origin.
+The proxy routes `/dashboard*` to the dashboard and everything else to the API. The OAuth redirect and Pub/Sub endpoint stay on the API origin.
 
 ### Day-to-day
 
 ```bash
 # Logs and status
-docker compose -f docker-compose.prod.yml logs -f api worker dashboard caddy
+docker compose -f docker-compose.prod.yml logs -f api worker dashboard
 docker compose -f docker-compose.prod.yml ps
 
 # Deploy new code
@@ -291,8 +302,8 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`, and `API_BASE_URL` from `.env` values; edit `x-app-env`, not per-service copies.
 - Migrations run as the one-shot `migrate` service under the `tools` profile, not on container start.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
-- If you already run a reverse proxy, remove the `caddy` service and `edge` network, then attach `api` and `dashboard` to the proxy network. Pub/Sub still needs a public HTTPS URL.
-- Firewall: allow 22, 80, 443; do not publish 3000/5432/6379.
+- If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API and dashboard already join it.
+- Firewall: allow 22, 80, 443 to the proxy. The API and dashboard ports bind to loopback, and Postgres/Redis are never published.
 - There is no Railway, Dokploy, or Railpack deployment path. Local and Docker are the only supported targets.
 
 ## Google Cloud and Pub/Sub setup

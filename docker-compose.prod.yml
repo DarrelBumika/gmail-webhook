@@ -84,6 +84,9 @@ services:
       <<: *app-env
       PROCESS_ROLE: api
       PORT: '3000'
+    # Loopback only: the host reverse proxy reaches it, the internet does not.
+    ports:
+      - '127.0.0.1:${API_PORT:-3000}:3000'
     networks:
       - internal
       - edge
@@ -124,6 +127,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    ports:
+      - '127.0.0.1:${DASHBOARD_PORT:-3001}:3001'
     networks:
       - internal
       - edge
@@ -139,41 +144,15 @@ services:
       PROCESS_ROLE: api
     command: ['node', 'dist/scripts/migrate.js']
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
-    ports:
-      - '80:80'
-      - '443:443'
-      - '443:443/udp'
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    depends_on:
-      api:
-        condition: service_healthy
-      dashboard:
-        condition: service_started
-    networks:
-      - edge
-    logging: *logging
-
 volumes:
   # The only source of truth: mailboxes, message metadata, deliveries.
   postgres-data:
   # BullMQ queues. Losing it drops queued jobs, not stored data; Pub/Sub retries
   # and the 15-minute fallback/sweep re-enqueue work from Postgres.
   redis-data:
-  # Caddy's ACME account keys and issued certificates. Re-issued if lost, but
-  # Let's Encrypt rate limits make keeping it worthwhile.
-  caddy-data:
-  # Caddy's autosaved runtime config; regenerated from Caddyfile on start.
-  caddy-config:
 
 networks:
   internal:
     internal: true
+  # Egress for Gmail/AI/Discord, and the network an external proxy joins.
   edge:

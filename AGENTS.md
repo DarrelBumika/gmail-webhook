@@ -49,7 +49,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
 - `dashboard/` — Next.js App Router app on port 3001, basePath `/dashboard`, server-side access to the Express API, `proxy`-free auth via route-group layout and route handlers.
 - `docker-compose.yml` — local Postgres and Redis.
-- `docker-compose.prod.yml`, `Caddyfile`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker, dashboard, Caddy TLS. Only Caddy publishes ports; the `migrate` service runs under the `tools` profile. Caddy sends `/dashboard*` to the dashboard and everything else to the API.
+- `docker-compose.prod.yml`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker, dashboard. The API and dashboard publish loopback ports for an external HTTPS reverse proxy; `/dashboard*` must route to the dashboard and everything else to the API. The `migrate` service runs under the `tools` profile.
 - `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail + mocked fetch for AI/Discord); keep it service-free.
 
 Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and `start:deploy`. Do not reintroduce a PaaS deployment path.
