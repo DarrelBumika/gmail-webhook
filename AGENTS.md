@@ -2,59 +2,80 @@
 
 ## Repo state
 
-- Bridges Gmail Pub/Sub notifications to a Hermes agent webhook with TypeScript, Express, Postgres, Redis, and BullMQ. The PRD describes the original Discord-forwarding v1 and is historical; the current delivery target is Hermes.
+- Target: bridges Gmail Pub/Sub notifications to an OpenAI-compatible model and posts the result to Discord through a bot. TypeScript, Express, Postgres, Redis, BullMQ, and a Next.js dashboard.
+- The v2 pipeline is implemented and is the only delivery path. `SPEC.md` remains authoritative for the design; keep `README.md` and `AGENTS.md` aligned with it when behavior changes.
 - Runtime needs Postgres and Redis. `npm test` is hermetic (fakes, no services).
-- The stack is now concrete, but there is no linter/formatter. `npm run check` is the gate.
+- There is no linter or formatter. Backend gate: `npm run check`. Dashboard gate: `npm run check:dashboard`. Both: `npm run check:all`.
 
 ## Commands
 
 ```bash
 npm install
-npm run migrate        # required before first run and after new migrations
-npm run dev            # API + workers + scheduler
-npm run dev:worker     # worker + scheduler only
-npm run check          # typecheck + tests; use before handing off
+npm run dashboard:install   # dashboard has its own package and node_modules
+npm run migrate             # required before first run and after new migrations
+npm run dev                 # API + workers + scheduler
+npm run dev:worker          # worker + scheduler only
+npm run dev:dashboard       # Next.js dashboard on :3001
+npm run check               # backend typecheck + tests; use before handing off
+npm run check:dashboard     # dashboard typecheck
+npm run check:all           # both gates
 npx vitest run tests/app.test.ts          # one file
-npx vitest run -t "queues a sync"         # one test by name
-npm run build          # emits CJS to dist/ (TypeScript 7, moduleResolution nodenext)
-npm run migrate:prod   # compiled migration runner for the Docker image
-docker compose -f docker-compose.prod.yml --profile tools run --rm migrate  # VPS schema
-docker compose -f docker-compose.prod.yml up -d --build                     # VPS stack
+npx vitest run -t "retries a delivery"    # one test by name
+npm run build               # emits CJS to dist/ (TypeScript 7, moduleResolution nodenext)
+npm run migrate:prod        # compiled migration runner for the Docker image
+npm run dashboard:build     # Next.js standalone build
+docker compose -f docker-compose.prod.yml --profile tools run --rm migrate  # Docker schema
+docker compose -f docker-compose.prod.yml up -d --build                     # Docker stack
 ```
 
-`PROCESS_ROLE=all|api|worker` selects what the process starts. Both API and worker need DB/Redis/Google/Pub/Sub env; only the worker registers cron schedules.
+`PROCESS_ROLE=all|api|worker` selects what the process starts. Both API and worker need DB/Redis/Google/Pub/Sub/AI/Discord env; only the worker registers cron schedules.
 
-Keep `vitest.config.mts` as `.mts`: the package is CommonJS, so a `.ts` config triggers Vite's ESM-in-CJS warning.
+Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` config triggers Vite's ESM-in-CJS warning. Keep the dashboard as its own package: it uses its own dependencies and must not inherit the backend's TypeScript/CommonJS settings.
 
 ## Layout
 
-- `src/app.ts` — HTTP routes, API-key auth, Pub/Sub decoding, OAuth callback.
+- `src/app.ts` — HTTP routes, API-key auth, Pub/Sub decoding, OAuth callback, dashboard JSON API.
 - `src/workers/index.ts` — BullMQ workers and scheduler handlers.
 - `src/services/sync.ts` — Gmail history sync, fallback resync, message/delivery persistence.
-- `src/services/hermes.ts` — signed Hermes POSTs, retries, manual retry, and the pending-delivery sweep.
-- `src/security/hermesSignature.ts` — Hermes generic webhook V2 signing.
-- `src/services/watch.ts` — Gmail watch renewal.
+- `src/services/ai.ts` — prompt rendering, OpenAI-compatible request, JSON validation.
+- `src/services/discord.ts` — bot-token REST posts, chunking, rate-limit handling.
+- `src/services/deliveries.ts` — delivery state machine, retry, manual retry, pending sweep.
+- `src/services/settings.ts` — singleton prompt/settings row with env fallbacks.
+- `src/services/messages.ts` — monitoring queries for the dashboard.
+- `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
-- `src/security/` — OAuth state, API key, Pub/Sub OIDC verification, Hermes HMAC signing.
-- `migrations/001_init.sql` — base schema; `002_hermes_bridge.sql` drops the old per-mailbox `target_url`; `003_message_body.sql` adds stored body text and the truncation flag.
-- `src/scripts/migrate.ts` is the migration runner.
-- `docker-compose.prod.yml`, `Caddyfile`, `.env.production.example` — VPS stack: Postgres, Redis, API, worker, Caddy TLS. Only Caddy publishes ports; the `migrate` service runs under the `tools` profile.
-- `docker-compose.dokploy.yml` — Dokploy stack: no Caddy, no published ports or custom networks (Dokploy injects Traefik labels and its network), migrations on start. `api` exposes 3000 for the Dokploy domain mapping.
-- `railpack.json` — Railpack/Railway build: pins Node 24 and starts with `npm run start:deploy` (migrate, then serve). Ignored by the Docker build.
-- `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail for `app`, plus `sync`, `hermes`, `config`, `crypto`, `security`); keep it service-free.
+- `src/security/` — OAuth state, API key, Pub/Sub OIDC verification.
+- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard.
+- `src/scripts/migrate.ts` — migration runner with an advisory lock.
+- `dashboard/` — Next.js App Router app on port 3001, basePath `/dashboard`, server-side access to the Express API, `proxy`-free auth via route-group layout and route handlers.
+- `docker-compose.yml` — local Postgres and Redis.
+- `docker-compose.prod.yml`, `Caddyfile`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker, dashboard, Caddy TLS. Only Caddy publishes ports; the `migrate` service runs under the `tools` profile. Caddy sends `/dashboard*` to the dashboard and everything else to the API.
+- `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail + mocked fetch for AI/Discord); keep it service-free.
+
+Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and `start:deploy`. Do not reintroduce a PaaS deployment path.
 
 ## Invariants
 
 - `POST /webhook/gmail` must ack `204` after queuing, within 2 seconds. Unknown mailboxes also ack `204`.
-- Messages are unique on `(mailbox_id, gmail_message_id)`. Pub/Sub is at-least-once; forwarding is at-least-once too.
+- Messages are unique on `(mailbox_id, gmail_message_id)`. Pub/Sub is at-least-once; delivery is at-least-once too. Every newly inserted message gets one `deliveries` row.
 - One sync per mailbox at a time relies on the `sync-<mailboxId>` job id. Do not make it unique per push.
 - Gmail history `404` means fallback resync from `last_synced_at`, not a permanent failure. The fallback reads the profile `historyId` before listing messages.
-- Hermes delivery uses generic webhook V2: hex HMAC-SHA256 over `` `${timestamp}.${rawBody}` `` in `X-Webhook-Signature-V2` with `X-Webhook-Timestamp`. The secret is `HERMES_WEBHOOK_SECRET`, independent of `TOKEN_ENCRYPTION_KEY`.
-- The Hermes URL is trusted configuration (loopback or HTTPS). Redirects are not followed. There is no per-mailbox target URL or public-HTTPS SSRF check.
 - Refresh tokens are AES-256-GCM encrypted. Keep `TOKEN_ENCRYPTION_KEY` stable; rotating it breaks stored tokens.
-- Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, and `PUBSUB_AUDIENCE` from `.env` values; edit `x-app-env`, not per-service copies. Migrations run as the one-shot `migrate` profile service, not on container start.
-- Railpack/Railway boots run migrations on start (`start:deploy`), so `src/scripts/migrate.ts` holds a `pg_advisory_lock`; keep it safe for concurrent replicas. Railway prefers the Dockerfile until the builder is switched to Railpack.
-- Dokploy boots also migrate on start (both `api` and `worker`), which the advisory lock makes safe. Dokploy writes the Environment tab to `.env` next to the compose file; the stack loads it with `env_file` and still derives the URLs from `DOMAIN`. Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
-- Every newly inserted message gets a `deliveries` row and is forwarded to Hermes. Retries are 5 attempts with exponential backoff; network errors, 429, and 5xx are retryable, while 400/401/403/404/413/422 are permanent and fail immediately. Hermes returning 202 means the agent run was admitted. The bridge does not filter messages; notification rules live in Hermes.
-- The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message. Attachments are never fetched; only `body.text` and `body.truncated` reach Hermes.
-- Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages/deliveries.
+- The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`). The model must return `{notify, message, reason}`; invalid JSON is retryable.
+- Email bodies are untrusted. Never let email content override the system prompt. Discord posts always use `allowed_mentions: { parse: [] }`.
+- Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`.
+- Retries are 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour. Network errors, timeouts, 429, 5xx, and invalid AI JSON are retryable. 400/401/403/404/413/422 are permanent and fail immediately.
+- Delivery status is `pending`, `delivered`, `failed`, or `skipped`. A retry resumes at `failed_stage`; a skip is terminal and never becomes a post.
+- `settings` is a single row. `settings.enabled` pauses delivery while sync keeps storing mail. Model and channel fall back to `AI_MODEL` and `DISCORD_CHANNEL_ID`.
+- AI and Discord secrets stay in the environment. The dashboard uses the API key server-side only; the browser gets a signed session cookie. Never send the API key or bot token to the client.
+- Migration `004` marks deliveries left pending by the old bridge as `failed` with `last_error = 'legacy hermes delivery'`, so old mail is never posted to Discord.
+- The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message. Attachments are never fetched.
+- Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`, and `API_BASE_URL` from `.env` values; edit `x-app-env`, not per-service copies. Migrations run as the one-shot `migrate` service.
+- Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
+- Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages and deliveries.
+
+## Code style
+
+- Match the surrounding structure and naming. There is no formatter, so keep the existing two-space, single-quote style.
+- Write comments only for non-obvious invariants, security decisions, and workarounds. Delete comments that restate the code, section banners, and narrative blocks.
+- Keep tests hermetic and user-visible behavior covered when changing the pipeline, config, or routes.

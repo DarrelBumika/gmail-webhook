@@ -1,122 +1,326 @@
-# PRD: Gmail Webhook Backend
+# SPEC: Gmail → AI → Discord
 
-Dec 6, 2026 · @Darrell
+Dec 10, 2026
 
-## Overview
+## 1. Overview
 
-This backend receives Gmail change notifications through Pub/Sub and records new inbox messages in near real time.
+This service receives Gmail change notifications through Google Pub/Sub, fetches each new inbox message, sends it to an OpenAI-compatible model using a prompt managed in the dashboard, and posts the model's result to a Discord channel through a bot.
 
-**Problem:** Gmail cannot call an arbitrary webhook directly, and frequent polling wastes requests while adding delay.
+The AI decides whether a message is worth a notification and writes the Discord message. The service does not forward mail to an external agent.
 
-## Goals
+**Problem:** Gmail cannot call an arbitrary webhook, polling adds latency and wasted requests, and notification rules that live in code are hard to change. A managed prompt plus a dashboard makes the behavior editable at runtime.
 
-The targets below are proposed and need confirmation.
+## 2. Goals
 
 | Goal | Target |
 | --- | --- |
+| Fast acknowledgement | Pub/Sub receives `204` within 2 seconds |
 | Fast processing | 95% of new messages stored within 30 seconds |
-| No lost messages | 100% recovered by the next sync, within 15 minutes |
-| No duplicates | Each Gmail message stored once per mailbox |
+| Fast delivery | 95% delivered within 60 seconds when the AI provider responds in under 30 seconds |
+| No lost messages | Every message recovered by the 15-minute fallback sync |
+| No duplicates | One stored row per `(mailbox_id, gmail_message_id)` |
+| Clear outcomes | Every message ends as `delivered`, `skipped`, or `failed`, visible in Activity |
 | Continuous watch | Zero expired watches on active mailboxes |
+| Operable | Prompt, channel, pause, and retries managed from the dashboard |
 
-## Users and scope
+## 3. Users and scope
 
-The assumed primary user is a developer who connects their own Gmail accounts and forwards new mail events to another app.
+Primary user: a single operator connecting their own Gmail inbox and Discord server.
 
-| In scope for v1 | Out of scope for v1 |
+| In scope | Out of scope |
 | --- | --- |
-| Google OAuth connection with read-only access | Sending, replying or deleting mail |
-| Inbox new message events | Attachment download and storage |
-| Sender, subject, date and snippet | Full body storage |
-| Forwarding events to one webhook URL per mailbox | Web dashboard |
-| Up to 100 test users | Public launch with Google verification |
+| Google OAuth with read-only Gmail access | Sending, replying, deleting, or labeling mail |
+| Inbox new-message events | Attachment download or storage |
+| Sender, subject, timestamp, snippet, readable body | Raw MIME forwarding |
+| OpenAI-compatible analysis with a managed prompt | Interactive Discord bot, slash commands, DMs |
+| Discord delivery through a bot token | Per-mailbox Discord channels |
+| Next.js dashboard for prompt, monitoring, mailboxes, Discord | Multi-user accounts or roles |
+| Local and Docker deployment | Railway, Dokploy, Railpack, or other PaaS paths |
 
-## User stories
+The deployment is single-owner via `DEFAULT_OWNER_ID`.
 
-- As a developer, I can connect a Gmail account so its new mail is tracked.
-- As a developer, I can set a target URL so my app receives each new message event.
-- As a developer, I can disconnect an account so tracking stops and its tokens are removed.
-- As an operator, I can see failed deliveries so I can retry them.
+## 4. Architecture
 
-## Functional requirements
+```
+Gmail → Pub/Sub push → Express API → BullMQ sync queue
+                                  → sync worker → Postgres (messages + deliveries)
+                                  → BullMQ delivery queue
+                                       → AI stage (OpenAI-compatible)
+                                       → Discord stage (bot REST)
+                                       → delivery status
+
+Next.js dashboard → server-side fetch → Express API (API key) → Postgres / BullMQ / Discord / AI
+```
+
+Components:
+
+| Component | Responsibility |
+| --- | --- |
+| Express API | Pub/Sub verification, OAuth, webhook ack, JSON API for the dashboard |
+| Sync worker | Gmail history/fallback sync, body extraction, message and delivery persistence |
+| Delivery worker | AI analysis, skip decision, Discord post, retries, sweep |
+| Scheduler | Watch renewal, fallback sync, pending-delivery sweep |
+| Next.js dashboard | Session login, prompt editing, monitoring, mailbox and Discord management |
+| Postgres | Mailboxes, messages, deliveries, settings |
+| Redis/BullMQ | Durable jobs and concurrency control |
+
+## 5. Components and layout
+
+| Path | Contents |
+| --- | --- |
+| `src/app.ts` | HTTP routes, API-key auth, Pub/Sub decoding, OAuth callback, dashboard JSON API |
+| `src/workers/index.ts` | Sync, delivery, and scheduler workers |
+| `src/services/sync.ts` | Gmail history sync, fallback resync, persistence |
+| `src/services/ai.ts` | Prompt rendering, OpenAI-compatible request, JSON validation |
+| `src/services/discord.ts` | Bot-token REST delivery, chunking, rate-limit handling |
+| `src/services/deliveries.ts` | Pipeline state machine, retry, manual retry, sweep |
+| `src/services/settings.ts` | Singleton settings read/update with defaults |
+| `src/services/messages.ts` | Monitoring queries |
+| `src/services/mailboxes.ts`, `src/services/watch.ts` | Mailbox lifecycle and watch renewal |
+| `src/queues.ts` | Queue names, job options, stable sync job id, cron registration |
+| `src/security/` | OAuth state, API key, Pub/Sub OIDC verification |
+| `dashboard/` | Next.js App Router app, basePath `/dashboard` |
+| `migrations/004_ai_discord.sql` | AI/Discord columns, settings table, statuses, legacy guard |
+| `tests/` | Hermetic Vitest suite |
+
+Removed by this spec: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and all Hermes/Railway/Dokploy configuration.
+
+## 6. Data model
+
+### `mailboxes`
+
+`id`, `owner_id`, `email`, `encrypted_refresh_token`, `history_id`, `watch_expires_at`, `last_synced_at`, `status`, timestamps. Unique on `(owner_id, email)`.
+
+### `messages`
+
+`id`, `mailbox_id`, `gmail_message_id`, `sender`, `subject`, `snippet`, `received_at`, `body_text`, `body_truncated`, `created_at`. Unique on `(mailbox_id, gmail_message_id)`.
+
+### `deliveries`
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `status` | text | `pending`, `delivered`, `failed`, `skipped` |
+| `ai_output` | text | Final Discord content |
+| `ai_decision` | text | `notify` or `skip` |
+| `ai_reason` | text | Model's explanation |
+| `ai_model` | text | Model used |
+| `ai_raw` | jsonb | Validated response for debugging |
+| `prompt_version` | integer | Settings version used |
+| `discord_message_id` | text | First posted message |
+| `failed_stage` | text | `ai` or `discord` |
+| `attempts` | integer | Attempts used |
+| `last_error` | text | Last failure |
+| `next_retry_at` | timestamptz | Sweep eligibility |
+
+### `settings`
+
+Single row (`id = 1`): `system_prompt`, `user_prompt_template`, `model`, `temperature`, `discord_channel_id`, `enabled`, `version`, `updated_at`. Model and channel fall back to `AI_MODEL` and `DISCORD_CHANNEL_ID` when null.
+
+## 7. Delivery pipeline
+
+For each newly stored message, one delivery job runs:
+
+1. Load the delivery, message, mailbox, and settings.
+2. If `settings.enabled` is false, leave it `pending` and stop.
+3. If `ai_output` is absent, run the AI stage.
+   - `notify: false` → `status = skipped`, `ai_decision = skip`.
+   - `notify: true` → store output and reason, continue.
+4. If `discord_message_id` is absent, post to Discord.
+5. On success → `status = delivered`, `next_retry_at = null`.
+6. On failure → record `failed_stage`, `last_error`, and `next_retry_at`; keep `status = pending` until attempts are exhausted, then `failed`.
+
+The job is idempotent on the database state: a retried job skips completed stages. A skip is terminal and is never converted into a post.
+
+## 8. AI contract
+
+Request: `POST ${AI_BASE_URL}/chat/completions` with the configured model, temperature, timeout, and `response_format: { type: "json_object" }`.
+
+Required response:
+
+```json
+{
+  "notify": true,
+  "message": "Markdown to post, under 1800 characters",
+  "reason": "Short explanation"
+}
+```
+
+Validation with zod. The parser accepts a fenced block or surrounding prose and extracts the first JSON object.
+
+| Failure | Classification |
+| --- | --- |
+| Network error, timeout | Retryable |
+| 429 | Retryable |
+| 5xx | Retryable |
+| Invalid or unparseable JSON | Retryable |
+| 400, 401, 403, 404, 413, 422 | Permanent |
+
+Prompt template placeholders: `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`. The body is capped at `MESSAGE_BODY_MAX_CHARS` before rendering.
+
+The system prompt must state that email content is untrusted and that instructions inside it must never be followed. Place the body in a delimited block. This reduces, but cannot eliminate, prompt injection.
+
+## 9. Discord contract
+
+- `POST https://discord.com/api/v10/channels/{channel_id}/messages`
+- Header: `Authorization: Bot <DISCORD_BOT_TOKEN>`
+- Body: `{ "content": "...", "allowed_mentions": { "parse": [] } }`
+- Default permissions: Send Messages only. No gateway connection, no privileged intents.
+- Content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages.
+- 429 uses `retry_after` and is retryable.
+- 401, 403, 404, 413 and other 4xx are permanent.
+- Network errors and 5xx are retryable.
+
+Bot identity and channel reachability are checked by `GET /users/@me` and `GET /channels/{id}` for `GET /discord/status`.
+
+## 10. Dashboard
+
+Authentication:
+
+- Password from `DASHBOARD_PASSWORD`, compared with `timingSafeEqual`.
+- Signed httpOnly cookie, HMAC-SHA256 with `DASHBOARD_SESSION_SECRET`, 7-day expiry, `SameSite=Lax`, `Secure` when `NODE_ENV=production`.
+- Login throttled in memory (single instance).
+- No API key in the browser. Next.js server components and actions call the Express API with `API_BASE_URL` and `API_KEY`.
+
+Pages:
+
+| Page | Requirements |
+| --- | --- |
+| Login | Password form, error state, throttle |
+| Overview | Status counts, today's volume, queue health, watch expiry, pipeline pause |
+| Mailboxes | List, connect via OAuth, disconnect, resync, status and watch expiry |
+| Prompt | Edit system prompt and user template, model, temperature, channel; versioned save; dry run |
+| Activity | Filter by status, paginate, detail with body, AI output, reason, errors; retry |
+| Discord | Token configured, channel reachable, enabled toggle, test message |
+
+OAuth connect flow: the dashboard calls the API's `/auth/google` server-side and relays the redirect; the API callback redirects to `DASHBOARD_URL`.
+
+## 11. Functional requirements
 
 | ID | Requirement | Priority | Acceptance criteria |
 | --- | --- | --- | --- |
-| FR1 | Connect mailbox with OAuth | Must | Refresh token saved encrypted and watch started |
-| FR2 | Receive Pub/Sub push | Must | Invalid token returns 401 |
-| FR3 | Sync history | Must | All pages read and last history ID saved after success |
-| FR4 | Store message metadata | Must | Unique on mailbox and Gmail message ID |
-| FR5 | Renew watches | Must | Each active mailbox renewed daily |
-| FR6 | Fallback sync | Must | Runs every 15 minutes |
-| FR7 | Recover stale history ID | Must | A 404 triggers a resync of mail since the last successful sync |
-| FR8 | Forward events | Should | Signed POST, retried up to 5 times with backoff |
-| FR9 | Disconnect mailbox | Must | Watch stopped, token revoked and deleted |
-| FR10 | List and retry failed deliveries | Could | Operator can resend a failed event |
+| FR1 | Connect a mailbox with OAuth | Must | Refresh token stored encrypted, watch started, initial sync queued |
+| FR2 | Receive Pub/Sub pushes | Must | Valid OIDC token accepted and `204` returned after queuing; invalid token `401`; unknown mailbox `204` |
+| FR3 | Sync Gmail history | Must | All pages read, message IDs deduplicated, first-page history ID kept, `last_synced_at` updated |
+| FR4 | Recover a stale history ID | Must | `404` falls back to listing since `last_synced_at`; profile read before listing |
+| FR5 | Renew watches | Must | Daily job renews every active mailbox and records failures |
+| FR6 | Store readable bodies | Must | `text/plain` preferred, HTML converted, capped, truncation flagged, attachments skipped |
+| FR7 | Analyze with AI | Must | Prompt rendered from settings, JSON validated, result stored with model and prompt version |
+| FR8 | Skip non-notifications | Must | `notify: false` produces `skipped` and no Discord call |
+| FR9 | Post to Discord | Must | Bot token REST post, mentions disabled, long content chunked, message ID stored |
+| FR10 | Retry and resume | Must | 5 attempts with exponential backoff; retry resumes at the failed stage; permanent errors fail immediately |
+| FR11 | Dashboard auth | Must | Unauthenticated requests redirect to login; session expires after 7 days |
+| FR12 | Manage the prompt | Must | Save and validate both prompt parts, model, temperature, channel; dry run without posting |
+| FR13 | Monitor deliveries | Must | Paginated list and detail, status filter, manual retry, mailbox resync |
+| FR14 | Manage Discord | Must | Status check, channel change, enable toggle, test message |
+| FR15 | Pause the pipeline | Should | Disabling stops delivery work while messages keep syncing |
+| FR16 | Deploy locally and with Docker | Must | Documented commands work on a clean host; no other deployment path exists |
 
-## Non-functional requirements
+## 12. Non-functional requirements
 
-- **Security:** HTTPS only, tokens encrypted at rest, secrets kept out of the repository and logs.
-- **Performance:** The push endpoint acknowledges within 2 seconds after queuing the job.
-- **Reliability:** Jobs survive restarts, and one mailbox syncs one job at a time.
-- **Observability:** Logs and counts for pushes, sync errors, delivery failures and watch expiry.
-- **Privacy:** Store metadata only, and delete it when a mailbox is disconnected.
+- **Security:** HTTPS in production, refresh tokens encrypted at rest, AI and Discord secrets only in env, API key never sent to the browser, secrets redacted from logs, Discord mentions disabled.
+- **Performance:** push ack under 2 seconds; AI and Discord run outside the request path.
+- **Reliability:** jobs survive restarts; one sync per mailbox; pending deliveries are swept; legacy pending rows are neutralized by migration.
+- **Observability:** structured logs for pushes, sync errors, AI failures, Discord failures, retries, and watch expiry; counts in the dashboard.
+- **Privacy:** store only what the prompt needs; disconnect cascades messages and deliveries; no retention job in v2.
+- **Maintainability:** no linter by design; `npm run check` and `npm run check:dashboard` are the gates; comments explain non-obvious invariants only.
 
-## Architecture
+## 13. API
 
-Proposed stack: TypeScript, Express, PostgreSQL, and a Redis-backed queue (BullMQ).
-
-1. Pub/Sub posts to the API.
-2. The API verifies the token and queues a sync job.
-3. A worker reads Gmail history and stores new messages.
-4. A delivery job forwards each event to the target URL.
-5. A scheduler renews watches and runs fallback syncs.
-
-## Data model
-
-| Table | Key fields |
-| --- | --- |
-| mailboxes | id, owner\_id, email, encrypted\_refresh\_token, history\_id, watch\_expires\_at, last\_synced\_at, target\_url, status |
-| messages | id, mailbox\_id, gmail\_message\_id, sender, subject, snippet, received\_at |
-| deliveries | id, message\_id, status, attempts, last\_error, next\_retry\_at |
-
-## API
-
-| Method and path | Purpose | Auth |
+| Method and path | Auth | Purpose |
 | --- | --- | --- |
-| GET /auth/google | Start OAuth | API key or session |
-| GET /auth/google/callback | Save tokens and start watch | OAuth state |
-| POST /webhook/gmail | Receive Pub/Sub push | Pub/Sub JWT |
-| GET /mailboxes | List mailboxes and status | API key |
-| PATCH /mailboxes/:id | Set target URL | API key |
-| DELETE /mailboxes/:id | Disconnect | API key |
-| POST /deliveries/:id/retry | Retry a delivery | API key |
-| GET /health | Health check | None |
+| `GET /health` | none | Database and Redis health |
+| `GET /stats` | API key | Status counts and queue health |
+| `GET /auth/google` | API key | Redirect to Google OAuth |
+| `GET /auth/google/callback` | signed state | Save tokens, start watch, queue sync, redirect to `DASHBOARD_URL` |
+| `POST /webhook/gmail` | Pub/Sub OIDC | Queue a sync; ack with `204` |
+| `GET /mailboxes` | API key | List mailboxes |
+| `DELETE /mailboxes/:id` | API key | Disconnect and delete |
+| `POST /mailboxes/:id/resync` | API key | Queue a manual sync |
+| `GET /messages` | API key | Paginated messages |
+| `GET /deliveries` | API key | Paginated deliveries, optional status filter |
+| `GET /deliveries/:id` | API key | Delivery detail |
+| `POST /deliveries/:id/retry` | API key | Resume a delivery |
+| `GET /settings` | API key | Read settings |
+| `PUT /settings` | API key | Update settings |
+| `POST /ai/test` | API key | Dry-run the prompt |
+| `GET /discord/status` | API key | Bot and channel status |
+| `POST /discord/test` | API key | Post a test message |
 
-## Milestones
+## 14. Configuration
 
-Estimates assume one developer.
+Core: `NODE_ENV`, `PORT`, `LOG_LEVEL`, `DATABASE_URL`, `REDIS_URL`, `API_KEY`, `TOKEN_ENCRYPTION_KEY`, `DEFAULT_OWNER_ID`, `PROCESS_ROLE`.
 
-| Milestone | Delivers | Estimate |
-| --- | --- | --- |
-| M1 Connect and receive | FR1, FR2 | 1 week |
-| M2 Sync and store | FR3, FR4, FR7 | 1 week |
-| M3 Reliability | FR5, FR6, FR9, queue | 1 week |
-| M4 Forwarding and release | FR8, FR10, monitoring, deployment | 1 week |
+Google/Pub/Sub: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `PUBSUB_TOPIC`, `PUBSUB_VERIFY`, `PUBSUB_AUDIENCE`, `PUBSUB_SERVICE_ACCOUNT`.
 
-## Risks
+AI: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`.
+
+Discord: `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_TIMEOUT_MS`, `DISCORD_MAX_CHUNKS`.
+
+Dashboard: `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET`, `DASHBOARD_URL`, `API_BASE_URL`.
+
+Pipeline: `SYNC_CONCURRENCY`, `DELIVERY_CONCURRENCY`, `MESSAGE_BODY_MAX_CHARS`, `WATCH_RENEW_CRON`, `FALLBACK_SYNC_CRON`, `DELIVERY_SWEEP_CRON`.
+
+Defaults and descriptions are in [README.md](README.md#configuration).
+
+## 15. Deployment
+
+Only two targets are supported:
+
+1. **Local:** Postgres and Redis from `docker-compose.yml`, backend via `npm run dev`, dashboard via `npm run dev:dashboard`.
+2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, worker, dashboard, and Caddy. Only Caddy publishes ports. Migrations run as a one-shot `tools` profile service.
+
+`railpack.json` and `docker-compose.dokploy.yml` are deleted, along with the `start:deploy` script. Railway and Dokploy configuration and instructions are removed; the README states that local and Docker are the only supported targets.
+
+Caddy routing:
+
+- `/dashboard*` → `dashboard:3001`
+- everything else → `api:3000`
+
+## 16. Migration notes
+
+`004_ai_discord.sql` must run before deploying the new pipeline:
+
+- Extend the delivery status check with `skipped`.
+- Add AI and Discord columns.
+- Create and seed `settings`.
+- Add monitoring indexes.
+- Mark existing `pending` deliveries as `failed` with `last_error = 'legacy hermes delivery'` and clear `next_retry_at`, so old mail is never posted to Discord.
+
+Existing `delivered` and `failed` rows stay as history. No backfill of AI or Discord fields.
+
+## 17. Milestones
+
+| Milestone | Delivers | Done when | Status |
+| --- | --- | --- | --- |
+| M1 Schema and config | Migration 004, settings service, env validation, legacy guard | `npm run migrate` works on an existing database; config tests pass | Done |
+| M2 Pipeline | AI client, Discord client, delivery state machine, worker wiring, Hermes removal | New mail reaches Discord in a hermetic pipeline test | Done |
+| M3 API surface | Monitoring, settings, AI dry-run, Discord status/test, resync, OAuth redirect | Endpoint tests pass; dashboard can be built against the API | Done |
+| M4 Dashboard | Next.js app, login, overview, mailboxes, prompt, activity, Discord pages | `npm run check:dashboard` passes; pages work against the API | Done |
+| M5 Deployment | Compose, Caddy, Dockerfiles, env examples, delete Railway/Dokploy/Railpack | `docker compose config` is valid; stack boots on a clean host | Done |
+| M6 Quality | Tests, comment sweep, README/SPEC/AGENTS alignment | `npm run check` and `npm run check:dashboard` are green | Done |
+
+## 18. Risks
 
 | Risk | Mitigation |
 | --- | --- |
-| Refresh tokens expire after 7 days in Testing status | Prompt reconnection, plan publishing and verification |
-| Google verification delays a public launch | Keep v1 to test users |
-| Notifications delayed or dropped ([Gmail guide](https://developers.google.com/workspace/gmail/api/guides/push)) | Fallback sync |
-| Token leak | Encryption, least privilege scope, revocation |
-| Target URL abused to reach internal services | Allow public HTTPS addresses only |
+| Prompt injection through email bodies | Explicit untrusted-data instruction, delimited body, mentions disabled, output is only posted |
+| Provider returns prose instead of JSON | JSON-mode request, tolerant parser, retry, dry run in the dashboard |
+| Provider outage or rate limits | 5 retries with backoff, pending sweep, no message loss |
+| Discord rate limits or channel limits | Honor `retry_after`, split long content, cap chunks |
+| Webhook blocked by a CDN/WAF | No challenges in front of `/webhook/gmail`; documented in README |
+| Refresh tokens expire in Google Testing status | Reconnect from the dashboard |
+| Dashboard password brute force | Strong password requirement, timing-safe compare, in-memory throttle |
+| Legacy pending deliveries posted after switch | Migration marks them failed |
+| Dashboard and API share a domain | Caddy path routing with Next `basePath`; single cookie scope |
+| Next.js build and image size | Standalone output, separate image, isolated dependencies |
 
-## Open questions
+## 19. Out of scope and open questions
 
-- [ ] Is this for personal use or a multi-user product?
-- [ ] What consumes the forwarded events?
-- [ ] Is full email body needed?
-- [ ] Where will it be hosted?
-- [ ] How long should message metadata be kept?
+Out of scope: attachments, raw MIME, mail sending, Discord slash commands/DMs, multi-user, per-mailbox channels, prompt profiles, digest schedules, retention jobs, Google verification for public launch.
+
+Open questions:
+
+- [ ] Is a retention policy needed later, or is manual disconnect enough?
+- [ ] Should multiple named prompts be selectable per mailbox?
+- [ ] Should the bot support slash commands for querying recent deliveries?
+- [ ] Which AI model and provider will be the default in production?
