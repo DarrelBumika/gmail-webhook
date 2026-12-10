@@ -11,6 +11,8 @@ export interface MailboxRow {
   status: string;
   created_at: Date;
   updated_at: Date;
+  reconnect_required?: boolean;
+  reconnect_reason?: string | null;
 }
 
 export interface PublicMailbox {
@@ -21,6 +23,8 @@ export interface PublicMailbox {
   watchExpiresAt: Date;
   lastSyncedAt: Date | null;
   createdAt: Date;
+  reconnectRequired: boolean;
+  reconnectReason: string | null;
 }
 
 export function toPublicMailbox(row: MailboxRow): PublicMailbox {
@@ -32,6 +36,8 @@ export function toPublicMailbox(row: MailboxRow): PublicMailbox {
     watchExpiresAt: row.watch_expires_at,
     lastSyncedAt: row.last_synced_at,
     createdAt: row.created_at,
+    reconnectRequired: row.reconnect_required ?? false,
+    reconnectReason: row.reconnect_reason ?? null,
   };
 }
 
@@ -99,6 +105,8 @@ export async function upsertMailbox(
        encrypted_refresh_token = excluded.encrypted_refresh_token,
        watch_expires_at = excluded.watch_expires_at,
        status = 'active',
+       reconnect_required = false,
+       reconnect_reason = null,
        updated_at = now()
      returning *`,
     [

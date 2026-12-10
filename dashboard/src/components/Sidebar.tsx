@@ -6,6 +6,7 @@ const links = [
   { to: '/activity', label: 'Activity' },
   { to: '/mailboxes', label: 'Mailboxes' },
   { to: '/prompt', label: 'Prompt' },
+  { to: '/settings', label: 'Settings' },
   { to: '/discord', label: 'Discord' },
 ];
 

@@ -12,10 +12,11 @@ describe('loadConfig', () => {
     expect(config.DASHBOARD_URL).toBeUndefined();
   });
 
-  it('requires the audience and service account when verification is on', () => {
-    expect(() =>
-      loadConfig({ ...baseEnv, PUBSUB_VERIFY: 'true' }),
-    ).toThrow(/PUBSUB_AUDIENCE/);
+  it('loads with verification on but no Pub/Sub values, deferring to the 503 path', () => {
+    const config = loadConfig({ ...baseEnv, PUBSUB_VERIFY: 'true' });
+    expect(config.PUBSUB_VERIFY).toBe(true);
+    expect(config.PUBSUB_AUDIENCE).toBeUndefined();
+    expect(config.PUBSUB_SERVICE_ACCOUNT).toBeUndefined();
   });
 
   it('refuses to disable verification in production', () => {

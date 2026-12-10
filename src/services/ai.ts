@@ -1,6 +1,10 @@
 import { z } from 'zod';
-import type { Config } from '../config';
-import { PermanentError, RetryableError } from '../errors';
+import type {
+  RuntimeConfig,
+  RuntimeConfigProvider,
+} from '../runtime-config';
+import { PermanentError, NotConfiguredError, RetryableError } from '../errors';
+import { redactText, runtimeSecrets } from '../redact';
 import { renderUserPrompt, type Settings } from './settings';
 
 export interface EmailAnalysisInput {
@@ -47,97 +51,108 @@ export function extractJsonObject(content: string): unknown {
   }
 }
 
-function errorDetail(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, 300);
+function errorDetail(text: string, secrets: string[]): string {
+  return redactText(text.replace(/\s+/g, ' ').trim().slice(0, 300), secrets);
 }
 
-export function createAiClient(config: Config): AiClient {
-  const baseUrl = config.AI_BASE_URL.replace(/\/+$/, '');
+export async function analyzeWithRuntime(
+  runtime: RuntimeConfig,
+  settings: Settings,
+  input: EmailAnalysisInput,
+): Promise<AiDecision> {
+  if (!runtime.ai.configured) throw new NotConfiguredError('ai');
+
+  const secrets = runtimeSecrets(runtime);
+  const baseUrl = runtime.ai.baseUrl!.replace(/\/+$/, '');
+  const request = {
+    model: runtime.ai.model,
+    temperature: settings.temperature,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: settings.systemPrompt },
+      {
+        role: 'user',
+        content: renderUserPrompt(settings.userPromptTemplate, input),
+      },
+    ],
+  };
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(runtime.ai.timeoutMs),
+      headers: {
+        authorization: `Bearer ${runtime.ai.apiKey}`,
+        'content-type': 'application/json',
+        'user-agent': 'gmail-ai-discord/2.0',
+      },
+      body: JSON.stringify(request),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new RetryableError(`AI request failed: ${redactText(message, secrets)}`);
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    throw new PermanentError(
+      'AI provider redirected with 3xx; redirects are not followed',
+    );
+  }
+
+  if (!response.ok) {
+    const detail = errorDetail(await response.text().catch(() => ''), secrets);
+    const message = `AI provider responded with ${response.status}${
+      detail ? `: ${detail}` : ''
+    }`;
+    if (PERMANENT_STATUS.has(response.status)) {
+      throw new PermanentError(message);
+    }
+    const retryAfter = Number(response.headers.get('retry-after'));
+    throw new RetryableError(
+      message,
+      Number.isFinite(retryAfter) && retryAfter > 0
+        ? retryAfter * 1000
+        : undefined,
+    );
+  }
+
+  let payload: ChatResponse;
+  try {
+    payload = (await response.json()) as ChatResponse;
+  } catch {
+    throw new RetryableError('AI provider returned malformed JSON');
+  }
+
+  const content = payload.choices?.[0]?.message?.content;
+  if (!content || !content.trim()) {
+    throw new RetryableError('AI response had no content');
+  }
+
+  const parsed = decisionSchema.safeParse(extractJsonObject(content));
+  if (!parsed.success) {
+    throw new RetryableError('AI response did not match the expected JSON shape');
+  }
+  if (parsed.data.notify && !parsed.data.message.trim()) {
+    throw new RetryableError('AI requested a notification without a message');
+  }
 
   return {
+    notify: parsed.data.notify,
+    message: parsed.data.message.trim(),
+    reason: parsed.data.reason.trim(),
+    raw: parsed.data,
+  };
+}
+
+export function createAiClient(
+  runtime: RuntimeConfigProvider,
+): AiClient {
+  return {
     async analyze(input, settings) {
-      const request = {
-        model: settings.model,
-        temperature: settings.temperature,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: settings.systemPrompt },
-          {
-            role: 'user',
-            content: renderUserPrompt(settings.userPromptTemplate, input),
-          },
-        ],
-      };
-
-      let response: Response;
-      try {
-        response = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          redirect: 'manual',
-          signal: AbortSignal.timeout(config.AI_TIMEOUT_MS),
-          headers: {
-            authorization: `Bearer ${config.AI_API_KEY}`,
-            'content-type': 'application/json',
-            'user-agent': 'gmail-ai-discord/2.0',
-          },
-          body: JSON.stringify(request),
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new RetryableError(`AI request failed: ${message}`);
-      }
-
-      if (response.status >= 300 && response.status < 400) {
-        throw new PermanentError(
-          `AI provider redirected with ${response.status}; redirects are not followed`,
-        );
-      }
-
-      if (!response.ok) {
-        const detail = errorDetail(await response.text().catch(() => ''));
-        const message = `AI provider responded with ${response.status}${detail ? `: ${detail}` : ''}`;
-        if (PERMANENT_STATUS.has(response.status)) {
-          throw new PermanentError(message);
-        }
-        const retryAfter = Number(response.headers.get('retry-after'));
-        throw new RetryableError(
-          message,
-          Number.isFinite(retryAfter) && retryAfter > 0
-            ? retryAfter * 1000
-            : undefined,
-        );
-      }
-
-      let payload: ChatResponse;
-      try {
-        payload = (await response.json()) as ChatResponse;
-      } catch {
-        throw new RetryableError('AI provider returned malformed JSON');
-      }
-
-      const content = payload.choices?.[0]?.message?.content;
-      if (!content || !content.trim()) {
-        throw new RetryableError('AI response had no content');
-      }
-
-      const parsed = decisionSchema.safeParse(extractJsonObject(content));
-      if (!parsed.success) {
-        throw new RetryableError(
-          'AI response did not match the expected JSON shape',
-        );
-      }
-      if (parsed.data.notify && !parsed.data.message.trim()) {
-        throw new RetryableError(
-          'AI requested a notification without a message',
-        );
-      }
-
-      return {
-        notify: parsed.data.notify,
-        message: parsed.data.message.trim(),
-        reason: parsed.data.reason.trim(),
-        raw: parsed.data,
-      };
+      const current = await runtime.get();
+      return analyzeWithRuntime(current, settings, input);
     },
   };
 }

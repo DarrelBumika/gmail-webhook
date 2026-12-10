@@ -58,7 +58,7 @@ npm run dev:dashboard    # dashboard on :3001
 
 Open <http://localhost:3001/dashboard>.
 
-`npm run dev` runs the API, workers, and scheduler in one process. `PROCESS_ROLE=api` and `PROCESS_ROLE=worker` split the backend; both roles need the database, Redis, Google, Pub/Sub, AI, and Discord settings, and only the worker registers cron schedules.
+`npm run dev` runs the API, workers, and scheduler in one process. `PROCESS_ROLE=api` and `PROCESS_ROLE=worker` split the backend; both roles need the database and Redis; runtime values come from `runtime_config` (with env fallbacks), and only the worker registers cron schedules.
 
 To exercise the webhook locally without Google, set `PUBSUB_VERIFY=false`, then POST a base64 Pub/Sub envelope to `/webhook/gmail` (see [API](#api)). Production refuses `PUBSUB_VERIFY=false`.
 
@@ -78,19 +78,41 @@ To exercise the webhook locally without Google, set `PUBSUB_VERIFY=false`, then 
 | `DEFAULT_OWNER_ID` | `default` | Single-owner deployment |
 | `PROCESS_ROLE` | `all` | `all`, `api`, or `worker` |
 
-### Google and Pub/Sub
+### Runtime (dashboard)
+
+Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stored in one `runtime_config` row and edited on the [Settings](/dashboard/settings) page. Environment variables with the same names remain optional fallbacks; a saved dashboard value wins. Secrets (Google client secret, AI API key, Discord bot token) are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY` and are write-only through the API — the UI shows "configured, ending in ••••1234" and never the value. Clearing a secret writes an empty marker so the environment fallback is bypassed.
+
+| Setting | Env fallback | Notes |
+| --- | --- | --- |
+| Google client ID / secret | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | OAuth client |
+| OAuth redirect URI | `GOOGLE_REDIRECT_URI` | Derived from the public base URL; shown read-only with a copy button |
+| Pub/Sub topic | `PUBSUB_TOPIC` | Full `projects/<project>/topics/<topic>` name |
+| Pub/Sub audience / push service account | `PUBSUB_AUDIENCE` / `PUBSUB_SERVICE_ACCOUNT` | Audience defaults to `<public base>/webhook/gmail`; the service account is required when verification is on |
+| AI base URL / API key / model / timeout | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_TIMEOUT_MS` | Any OpenAI-compatible `/chat/completions` endpoint; http is allowed for local servers |
+| Discord bot token / channel / timeout / max chunks | `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID` / `DISCORD_TIMEOUT_MS` / `DISCORD_MAX_CHUNKS` | Default channel for deliveries |
+| Public base URL | `PUBLIC_BASE_URL` (or `GOOGLE_REDIRECT_URI` / `DASHBOARD_URL`) | Derives the redirect URI, push endpoint/audience and dashboard URL; shown read-only with copy buttons |
+| Message body cap (Advanced) | `MESSAGE_BODY_MAX_CHARS` | Applied when storing message bodies |
+
+`PUBSUB_VERIFY` stays env-only and must be true in production. When it is on but the topic, audience or service account is missing, `/webhook/gmail` returns 503 instead of accepting unverified traffic.
+
+### Pipeline
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GOOGLE_CLIENT_ID` | — | OAuth client |
-| `GOOGLE_CLIENT_SECRET` | — | OAuth client |
-| `GOOGLE_REDIRECT_URI` | — | Must match the Google console; HTTPS in production |
-| `PUBSUB_TOPIC` | — | Full `projects/<project>/topics/<topic>` name |
-| `PUBSUB_VERIFY` | `true` | Must be true in production |
-| `PUBSUB_AUDIENCE` | — | Required when verification is on |
-| `PUBSUB_SERVICE_ACCOUNT` | — | Push subscription service account email |
+| `SYNC_CONCURRENCY` | `1` | Mailboxes syncing at once |
+| `DELIVERY_CONCURRENCY` | `5` | AI + Discord deliveries at once |
+| `WATCH_RENEW_CRON` | `0 3 * * *` | Gmail watch renewal (requires restart) |
+| `FALLBACK_SYNC_CRON` | `*/15 * * * *` | Missed-push recovery (requires restart) |
+| `DELIVERY_SWEEP_CRON` | `*/15 * * * *` | Pending-delivery recovery (requires restart) |
 
-### AI provider
+### First run
+
+1. Set only the bootstrap values: `DATABASE_URL`, `REDIS_URL`, `API_KEY`, `TOKEN_ENCRYPTION_KEY`, `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET`, and `PROCESS_ROLE` if you split roles. Apply migrations (`npm run migrate`, or let the compose `migrate` service run).
+2. Start the API and open `/dashboard` (in dev, `npm run dev:dashboard` on :3001).
+3. Sign in, then open **Settings** and follow the Setup checklist on the Overview: Google client ID/secret, Pub/Sub topic/audience/service account, AI base URL/key/model, and Discord token/channel. The page shows the derived redirect URI, push endpoint and audience with copy buttons for Google Cloud and the Pub/Sub subscription.
+4. Connect a mailbox on Mailboxes; the initial sync is queued automatically. Deliveries stay pending until AI and Discord are configured and then pick up automatically.
+
+## AI provider
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -183,7 +205,7 @@ The model must answer with strict JSON:
 
 Email bodies are untrusted input. The default prompt instructs the model never to follow instructions written inside an email, and Discord mentions are always disabled on delivery. **Dry run** in the Prompt page sends a sample email through the model without posting.
 
-Model, temperature, and channel are stored in the dashboard and fall back to `AI_MODEL` and `DISCORD_CHANNEL_ID`. Provider base URL, API key, and bot token stay in the environment.
+Model, channel and all credentials are stored in `runtime_config` and edited on the Settings page; the prompt, temperature and pause stay on the Prompt page.
 
 ## Dashboard
 

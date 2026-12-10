@@ -7,17 +7,12 @@ import {
   updateSettings,
   type SettingsRow,
 } from '../src/services/settings';
-import { testConfig } from './support';
-
-const config = testConfig();
 
 function settingsRow(overrides: Partial<SettingsRow> = {}): SettingsRow {
   return {
     system_prompt: 'System',
     user_prompt_template: 'Subject: {subject}\n{body}',
-    model: null,
     temperature: '0.4',
-    discord_channel_id: null,
     enabled: true,
     version: 1,
     updated_at: new Date(),
@@ -26,20 +21,14 @@ function settingsRow(overrides: Partial<SettingsRow> = {}): SettingsRow {
 }
 
 describe('settings', () => {
-  it('falls back to the environment for model and channel', () => {
-    const settings = toSettings(settingsRow(), config);
-    expect(settings.model).toBe('test-model');
-    expect(settings.discordChannelId).toBe('123456789012345678');
+  it('maps a row to settings without model or channel', () => {
+    const settings = toSettings(settingsRow());
+    expect(settings.systemPrompt).toBe('System');
     expect(settings.temperature).toBe(0.4);
-  });
-
-  it('prefers values stored in the settings row', () => {
-    const settings = toSettings(
-      settingsRow({ model: 'other-model', discord_channel_id: '999999999999999999' }),
-      config,
-    );
-    expect(settings.model).toBe('other-model');
-    expect(settings.discordChannelId).toBe('999999999999999999');
+    expect(settings.enabled).toBe(true);
+    expect(settings.version).toBe(1);
+    expect(settings).not.toHaveProperty('model');
+    expect(settings).not.toHaveProperty('discordChannelId');
   });
 
   it('replaces every known placeholder', () => {
@@ -68,46 +57,48 @@ describe('settings', () => {
       return { rows: [settingsRow()], rowCount: 1 };
     });
 
-    const settings = await readSettings(
-      { query } as unknown as Db,
-      config,
-    );
+    const settings = await readSettings({ query } as unknown as Db);
     expect(settings.systemPrompt).toBe('System');
     expect(query).toHaveBeenCalledTimes(2);
   });
 
-  it('updates the prompt and bumps the version', async () => {
+  it('updates the prompt, temperature and pause, and bumps the version', async () => {
     const query = vi.fn(async (_text: string, params?: unknown[]) => ({
       rows: [
         settingsRow({
           system_prompt: String(params?.[0]),
           user_prompt_template: String(params?.[1]),
-          model: params?.[2] as string | null,
-          temperature: String(params?.[3]),
-          discord_channel_id: params?.[4] as string | null,
-          enabled: params?.[5] as boolean,
+          temperature: String(params?.[2]),
+          enabled: params?.[3] as boolean,
           version: 4,
         }),
       ],
       rowCount: 1,
     }));
 
-    const settings = await updateSettings(
-      { query } as unknown as Db,
-      config,
-      {
-        systemPrompt: 'New system',
-        userPromptTemplate: 'New user',
-        model: 'new-model',
-        temperature: 0.1,
-        discordChannelId: '888888888888888888',
-        enabled: false,
-      },
-    );
+    const settings = await updateSettings({ query } as unknown as Db, {
+      systemPrompt: 'New system',
+      userPromptTemplate: 'New user',
+      temperature: 0.1,
+      enabled: false,
+    });
 
     expect(settings.systemPrompt).toBe('New system');
-    expect(settings.model).toBe('new-model');
+    expect(settings.temperature).toBe(0.1);
     expect(settings.enabled).toBe(false);
     expect(settings.version).toBe(4);
+    expect(paramsOf(query)).toEqual([
+      'New system',
+      'New user',
+      0.1,
+      false,
+    ]);
   });
 });
+
+function paramsOf(query: ReturnType<typeof vi.fn>): unknown[] {
+  const call = query.mock.calls.find(([text]) =>
+    String(text).toLowerCase().startsWith('update settings'),
+  );
+  return (call?.[1] ?? []) as unknown[];
+}

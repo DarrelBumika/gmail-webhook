@@ -5,7 +5,7 @@ import {
   DISCORD_MESSAGE_LIMIT,
   splitMessage,
 } from '../src/services/discord';
-import { jsonResponse, testConfig } from './support';
+import { jsonResponse, testConfig, testRuntime } from './support';
 
 describe('splitMessage', () => {
   it('keeps short content in one chunk', () => {
@@ -44,7 +44,7 @@ describe('Discord client', () => {
     const fetchMock = vi.fn(async () => jsonResponse({ id: 'message-1' }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const messageId = await createDiscordClient(testConfig()).post(
+    const messageId = await createDiscordClient(testRuntime(testConfig())).post(
       '123456789012345678',
       'Hello **world**',
     );
@@ -68,7 +68,7 @@ describe('Discord client', () => {
     const fetchMock = vi.fn(async () => jsonResponse({ id: 'message-1' }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await createDiscordClient(testConfig()).post(
+    await createDiscordClient(testRuntime(testConfig())).post(
       '123456789012345678',
       'z'.repeat(4000),
     );
@@ -84,7 +84,7 @@ describe('Discord client', () => {
       ),
     );
 
-    const error = await createDiscordClient(testConfig())
+    const error = await createDiscordClient(testRuntime(testConfig()))
       .post('123456789012345678', 'hello')
       .catch((caught: unknown) => caught);
 
@@ -99,7 +99,7 @@ describe('Discord client', () => {
     );
 
     await expect(
-      createDiscordClient(testConfig()).post('123456789012345678', 'hello'),
+      createDiscordClient(testRuntime(testConfig())).post('123456789012345678', 'hello'),
     ).rejects.toBeInstanceOf(PermanentError);
   });
 
@@ -110,7 +110,7 @@ describe('Discord client', () => {
     );
 
     await expect(
-      createDiscordClient(testConfig()).post('123456789012345678', 'hello'),
+      createDiscordClient(testRuntime(testConfig())).post('123456789012345678', 'hello'),
     ).rejects.toBeInstanceOf(RetryableError);
   });
 
@@ -122,7 +122,7 @@ describe('Discord client', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const client = createDiscordClient(testConfig());
+    const client = createDiscordClient(testRuntime(testConfig()));
     await expect(client.getBot()).resolves.toEqual({
       id: 'bot-1',
       username: 'gmail-bot',

@@ -8,6 +8,9 @@ import type { AiClient } from '../src/services/ai';
 import { deliverDelivery } from '../src/services/deliveries';
 import type { DiscordClient } from '../src/services/discord';
 import type { Settings } from '../src/services/settings';
+import { testConfig, testRuntime } from './support';
+
+const runtime = testRuntime(testConfig());
 
 interface DeliveryRow {
   id: string;
@@ -25,9 +28,7 @@ interface DeliveryRow {
 const settings: Settings = {
   systemPrompt: 'Triage.',
   userPromptTemplate: '{subject}\n{body}',
-  model: 'test-model',
   temperature: 0.2,
-  discordChannelId: '123456789012345678',
   enabled: true,
   version: 2,
 };
@@ -95,7 +96,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings },
+      { db, logger, ai, discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -124,6 +125,44 @@ describe('deliverDelivery', () => {
     expect(delivered?.params?.[1]).toBe('message-1');
   });
 
+  it('keeps a delivery pending when AI is not configured', async () => {
+    const { db, updates } = createDb(deliveryRow());
+    const runtime = testRuntime(testConfig(), { clearAiApiKey: true });
+    const ai = createAi();
+    const discord = createDiscord();
+
+    await deliverDelivery(
+      { db, logger, ai, discord, settings, runtime },
+      'delivery-1',
+      1,
+      5,
+    );
+
+    expect(ai.analyze).not.toHaveBeenCalled();
+    expect(discord.post).not.toHaveBeenCalled();
+    const pending = updates.find((entry) => entry.sql.includes("status = 'pending'"));
+    expect(pending?.params).toContain('not configured: ai');
+  });
+
+  it('keeps a delivery pending when Discord is not configured', async () => {
+    const { db, updates } = createDb(deliveryRow());
+    const runtime = testRuntime(testConfig(), { clearDiscordBotToken: true });
+    const ai = createAi();
+    const discord = createDiscord();
+
+    await deliverDelivery(
+      { db, logger, ai, discord, settings, runtime },
+      'delivery-1',
+      1,
+      5,
+    );
+
+    expect(ai.analyze).not.toHaveBeenCalled();
+    expect(discord.post).not.toHaveBeenCalled();
+    const pending = updates.find((entry) => entry.sql.includes("status = 'pending'"));
+    expect(pending?.params).toContain('not configured: discord');
+  });
+
   it('marks the delivery skipped when the AI declines', async () => {
     const { db, updates } = createDb(deliveryRow());
     const ai = createAi({
@@ -135,7 +174,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings },
+      { db, logger, ai, discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -152,7 +191,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings: { ...settings, enabled: false } },
+      { db, logger, ai, discord, settings: { ...settings, enabled: false }, runtime },
       'delivery-1',
       1,
       5,
@@ -171,7 +210,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings },
+      { db, logger, ai, discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -196,7 +235,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai: createAi(), discord, settings },
+        { db, logger, ai: createAi(), discord, settings, runtime },
         'delivery-1',
         1,
         5,
@@ -217,7 +256,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai, discord: createDiscord(), settings },
+        { db, logger, ai, discord: createDiscord(), settings, runtime },
         'delivery-1',
         1,
         5,
@@ -241,7 +280,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai: createAi(), discord, settings },
+        { db, logger, ai: createAi(), discord, settings, runtime },
         'delivery-1',
         1,
         5,
@@ -261,7 +300,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai, discord: createDiscord(), settings },
+        { db, logger, ai, discord: createDiscord(), settings, runtime },
         'delivery-1',
         5,
         5,
@@ -281,7 +320,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings },
+      { db, logger, ai, discord, settings, runtime },
       'delivery-1',
       1,
       5,

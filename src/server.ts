@@ -5,6 +5,7 @@ import { createApp } from './app';
 import { loadConfig } from './config';
 import { parseEncryptionKey, TokenCipher, deriveStateKey } from './crypto';
 import { createDb } from './db';
+import { createRuntimeConfigProvider } from './runtime-config';
 import { createGmailGateway } from './gmail/client';
 import { createLogger } from './logger';
 import { createQueues, registerSchedules } from './queues';
@@ -30,10 +31,11 @@ async function main(): Promise<void> {
   });
 
   const queues = createQueues(redis);
-  const gmail = createGmailGateway(config);
-  const ai = createAiClient(config);
-  const discord = createDiscordClient(config);
-  const pubsubVerifier = createPubSubVerifier(config);
+  const runtime = createRuntimeConfigProvider({ db, cipher, logger });
+  const gmail = createGmailGateway(runtime);
+  const ai = createAiClient(runtime);
+  const discord = createDiscordClient(runtime);
+  const pubsubVerifier = createPubSubVerifier(runtime);
 
   let server: Server | undefined;
   let workers: Worker[] = [];
@@ -42,6 +44,7 @@ async function main(): Promise<void> {
   if (config.PROCESS_ROLE !== 'worker') {
     const app = createApp({
       config,
+      runtime,
       db,
       queues,
       gmail,
@@ -76,6 +79,7 @@ async function main(): Promise<void> {
     });
     workers = createWorkers({
       config,
+      runtime,
       db,
       queues,
       gmail,
@@ -91,7 +95,6 @@ async function main(): Promise<void> {
         role: config.PROCESS_ROLE,
         syncConcurrency: config.SYNC_CONCURRENCY,
         deliveryConcurrency: config.DELIVERY_CONCURRENCY,
-        model: config.AI_MODEL,
       },
       'workers started',
     );

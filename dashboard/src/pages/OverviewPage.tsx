@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { DeliveryTable } from '../components/DeliveryTable';
+import { SetupChecklist } from '../components/SetupChecklist';
 import { Banner, PageHead } from '../components/ui';
 import { apiResult } from '../lib/api';
 import type { DeliveryList, Stats } from '../lib/types';
@@ -65,6 +66,8 @@ export function OverviewPage() {
           Gmail connection failed ({oauthError.replace(/_/g, ' ')}).
         </Banner>
       ) : null}
+
+      <SetupChecklist />
 
       {stats ? (
         <div className="grid">

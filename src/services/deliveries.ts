@@ -2,6 +2,8 @@ import { UnrecoverableError } from 'bullmq';
 import type { Db } from '../db';
 import { PermanentError, RetryableError } from '../errors';
 import type { Logger } from '../logger';
+import { redactText, runtimeSecrets } from '../redact';
+import type { RuntimeConfigProvider } from '../runtime-config';
 import { enqueueDelivery, type Queues } from '../queues';
 import type { AiClient } from './ai';
 import type { DiscordClient } from './discord';
@@ -13,6 +15,7 @@ export interface DeliveryDeps {
   ai: AiClient;
   discord: DiscordClient;
   settings: Settings;
+  runtime: RuntimeConfigProvider;
 }
 
 interface DeliveryContext {
@@ -63,6 +66,24 @@ export async function deliverDelivery(
     return;
   }
 
+  const runtime = await deps.runtime.get();
+  if (!runtime.ai.configured || !runtime.discord.configured) {
+    const missing = !runtime.ai.configured ? 'ai' : 'discord';
+    await deps.db.query(
+      `update deliveries
+          set last_error = $2,
+              next_retry_at = now() + interval '60 seconds',
+              updated_at = now()
+        where id = $1 and status = 'pending'`,
+      [deliveryId, `not configured: ${missing}`],
+    );
+    deps.logger.info(
+      { deliveryId, missing },
+      'delivery waiting for configuration',
+    );
+    return;
+  }
+
   let aiOutput = delivery.ai_output;
 
   try {
@@ -96,7 +117,7 @@ export async function deliverDelivery(
           [
             delivery.id,
             decision.reason,
-            deps.settings.model,
+            runtime.ai.model,
             decision.raw,
             deps.settings.version,
             currentAttempt,
@@ -126,7 +147,7 @@ export async function deliverDelivery(
           delivery.id,
           aiOutput,
           decision.reason,
-          deps.settings.model,
+          runtime.ai.model,
           decision.raw,
           deps.settings.version,
           currentAttempt,
@@ -136,7 +157,7 @@ export async function deliverDelivery(
 
     if (!delivery.discord_message_id) {
       const messageId = await deps.discord.post(
-        deps.settings.discordChannelId,
+        runtime.discord.channelId!,
         aiOutput,
       );
       await deps.db.query(
@@ -152,7 +173,7 @@ export async function deliverDelivery(
         [delivery.id, messageId, currentAttempt],
       );
       deps.logger.info(
-        { deliveryId: delivery.id, channelId: deps.settings.discordChannelId },
+        { deliveryId: delivery.id, channelId: runtime.discord.channelId },
         'delivery posted to Discord',
       );
       return;
@@ -170,7 +191,11 @@ export async function deliverDelivery(
       [delivery.id, currentAttempt],
     );
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const secrets = runtimeSecrets(runtime);
+    const message = redactText(
+      error instanceof Error ? error.message : String(error),
+      secrets,
+    );
     const permanent = error instanceof PermanentError;
     const finalAttempt = permanent || currentAttempt >= maxAttempts;
     const retryAfterMs =
@@ -214,7 +239,7 @@ export async function deliverDelivery(
     );
 
     if (permanent) throw new UnrecoverableError(message);
-    throw error;
+    throw new RetryableError(message, retryAfterMs);
   }
 }
 

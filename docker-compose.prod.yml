@@ -6,15 +6,14 @@ x-logging: &logging
     max-size: '10m'
     max-file: '3'
 
-# Overrides any DATABASE_URL/REDIS_URL from .env so the app always talks to the
-# compose services, never to localhost. Public URLs are derived from DOMAIN.
+# Only bootstrap/security values are required here. Runtime values (Google,
+# Pub/Sub, AI, Discord and the public base URL) live in Postgres and are edited
+# in the dashboard; the old env vars remain optional fallbacks. DOMAIN is used
+# by the reverse proxy, not by the app.
 x-app-env: &app-env
   NODE_ENV: production
   DATABASE_URL: postgres://${POSTGRES_USER:-gmail}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-gmail_webhook}
   REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
-  GOOGLE_REDIRECT_URI: https://${DOMAIN:?set DOMAIN in .env}/auth/google/callback
-  PUBSUB_AUDIENCE: https://${DOMAIN:?set DOMAIN in .env}/webhook/gmail
-  DASHBOARD_URL: https://${DOMAIN:?set DOMAIN in .env}/dashboard
   DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in .env}
   DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
 

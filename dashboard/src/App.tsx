@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage';
 import { MailboxesPage } from './pages/MailboxesPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PromptPage } from './pages/PromptPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 function Shell() {
   return (
@@ -38,6 +39,7 @@ export function App() {
             <Route path="activity/:id" element={<DeliveryPage />} />
             <Route path="mailboxes" element={<MailboxesPage />} />
             <Route path="prompt" element={<PromptPage />} />
+            <Route path="settings" element={<SettingsPage />} />
             <Route path="discord" element={<DiscordPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

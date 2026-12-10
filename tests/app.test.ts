@@ -14,8 +14,9 @@ import type { PubSubVerifier } from '../src/security/pubsub';
 import type { AiClient } from '../src/services/ai';
 import type { DiscordClient } from '../src/services/discord';
 import type { MailboxRow } from '../src/services/mailboxes';
+import { createRuntimeConfigProvider } from '../src/runtime-config';
 import type { SettingsRow } from '../src/services/settings';
-import { testConfig } from './support';
+import { configEnv, testConfig } from './support';
 
 const key = Buffer.alloc(32, 3);
 const config = testConfig();
@@ -44,15 +45,32 @@ function settingsRow(overrides: Partial<SettingsRow> = {}): SettingsRow {
   return {
     system_prompt: 'System',
     user_prompt_template: 'Subject: {subject}\n{body}',
-    model: null,
     temperature: '0.2',
-    discord_channel_id: null,
     enabled: true,
     version: 1,
     updated_at: new Date(),
     ...overrides,
   };
 }
+
+const runtimeRow = {
+  google_client_id: null,
+  google_client_secret: null,
+  pubsub_topic: null,
+  pubsub_audience: null,
+  pubsub_service_account: null,
+  ai_base_url: null,
+  ai_api_key: null,
+  ai_model: null,
+  ai_timeout_ms: null,
+  discord_bot_token: null,
+  discord_channel_id: null,
+  discord_timeout_ms: null,
+  discord_max_chunks: null,
+  public_base_url: null,
+  message_body_max_chars: null,
+  updated_at: new Date(),
+};
 
 const statsRow = {
   messagesTotal: 12,
@@ -94,6 +112,20 @@ function createDb(
   const query = vi.fn(async (text: string, params?: unknown[]) => {
     const sql = text.replace(/\s+/g, ' ').trim().toLowerCase();
 
+    if (sql.startsWith('select google_client_id') && sql.includes('from runtime_config')) {
+      return { rows: [runtimeRow], rowCount: 1 };
+    }
+    if (sql.startsWith('update runtime_config')) {
+      const assignments = [...sql.matchAll(/(\w+) = \$\d+/g)].map((match) => ({
+        column: match[1],
+        index: Number(match[0].match(/\$(\d+)/)?.[1]) - 1,
+      }));
+      for (const assignment of assignments) {
+        (runtimeRow as unknown as Record<string, unknown>)[assignment.column] =
+          params?.[assignment.index];
+      }
+      return { rows: [runtimeRow], rowCount: 1 };
+    }
     if (sql === 'select 1') return { rows: [], rowCount: 0 };
     if (sql.startsWith('insert into settings')) {
       return { rows: [], rowCount: 1 };
@@ -107,10 +139,8 @@ function createDb(
           settingsRow({
             system_prompt: String(params?.[0]),
             user_prompt_template: String(params?.[1]),
-            model: params?.[2] as string | null,
-            temperature: String(params?.[3]),
-            discord_channel_id: params?.[4] as string | null,
-            enabled: params?.[5] as boolean,
+            temperature: String(params?.[2]),
+            enabled: params?.[3] as boolean,
             version: 2,
           }),
         ],
@@ -193,7 +223,7 @@ function createGmail(): {
     revokeToken,
     gmail: {
       createAuthUrl: vi.fn(
-        (state: string) =>
+        async (state: string) =>
           `https://accounts.google.com/o/oauth2/v2/auth?state=${state}`,
       ),
       exchangeCode: vi.fn(),
@@ -245,9 +275,18 @@ function build(options: {
     verify: vi.fn(async () => options.verified ?? false),
   };
 
+  const db = createDb(options);
+  const runtime = createRuntimeConfigProvider({
+    db,
+    cipher,
+    env: configEnv(options.config ?? config),
+    ttlMs: 0,
+  });
+
   const app = createApp({
     config: options.config ?? config,
-    db: createDb(options),
+    runtime,
+    db,
     queues,
     gmail,
     ai,

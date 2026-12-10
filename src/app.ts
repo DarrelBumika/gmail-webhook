@@ -13,7 +13,11 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { TokenCipher } from './crypto';
 import type { Config } from './config';
+import type { RuntimeConfigProvider } from './runtime-config';
 import type { Db } from './db';
+import { NotConfiguredError } from './errors';
+import { createConfigApi } from './services/config-api';
+import { applyConfigPatch } from './services/config-store';
 import type { AiClient } from './services/ai';
 import type { DiscordClient } from './services/discord';
 import type { GmailGateway } from './gmail/client';
@@ -53,6 +57,7 @@ import { readSettings, updateSettings } from './services/settings';
 
 export interface AppDeps {
   config: Config;
+  runtime: RuntimeConfigProvider;
   db: Db;
   queues: Queues;
   gmail: GmailGateway;
@@ -121,14 +126,15 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
-  const oauthResult = (
+  const oauthResult = async (
     req: Request,
     res: Response,
     status: number,
     body: Record<string, unknown>,
-  ): void => {
+  ): Promise<void> => {
+    const runtime = await deps.runtime.get();
     const dashboardUrl =
-      deps.config.DASHBOARD_URL ??
+      runtime.dashboardUrl ??
       `${req.protocol}://${req.get('host') ?? 'localhost'}/dashboard`;
     const url = new URL(dashboardUrl);
     if (status >= 400) {
@@ -150,19 +156,32 @@ export function createApp(deps: AppDeps): Express {
     }
   });
 
-  app.get('/auth/google', auth, (_req, res) => {
+  app.get('/auth/google', auth, async (_req, res) => {
+    const runtime = await deps.runtime.get();
+    if (!runtime.google.configured) {
+      res.status(503).json({
+        error: 'not_configured',
+        section: 'google',
+        message:
+          'Google OAuth is not configured. Add your client ID and secret in Settings → Google & Pub/Sub.',
+      });
+      return;
+    }
     const state = createOAuthState(deps.stateKey, ownerId);
-    res.redirect(deps.gmail.createAuthUrl(state));
+    res.redirect(await deps.gmail.createAuthUrl(state));
   });
 
   app.get('/auth/google/callback', async (req, res) => {
     const query = req.query as Record<string, string | undefined>;
     if (query.error) {
-      oauthResult(req, res, 400, { error: 'oauth_denied', detail: query.error });
+      await oauthResult(req, res, 400, {
+        error: 'oauth_denied',
+        detail: query.error,
+      });
       return;
     }
     if (!query.code || !query.state) {
-      oauthResult(req, res, 400, { error: 'missing_code_or_state' });
+      await oauthResult(req, res, 400, { error: 'missing_code_or_state' });
       return;
     }
 
@@ -170,7 +189,24 @@ export function createApp(deps: AppDeps): Express {
     try {
       stateOwner = verifyOAuthState(deps.stateKey, query.state).ownerId;
     } catch {
-      oauthResult(req, res, 400, { error: 'invalid_state' });
+      await oauthResult(req, res, 400, { error: 'invalid_state' });
+      return;
+    }
+
+    const runtime = await deps.runtime.get();
+    if (!runtime.google.configured) {
+      await oauthResult(req, res, 400, {
+        error: 'not_configured_google',
+        detail: 'Google OAuth is not configured',
+      });
+      return;
+    }
+    const topic = runtime.pubsub.topic;
+    if (!topic) {
+      await oauthResult(req, res, 400, {
+        error: 'not_configured_pubsub',
+        detail: 'Pub/Sub topic is not configured',
+      });
       return;
     }
 
@@ -179,15 +215,12 @@ export function createApp(deps: AppDeps): Express {
       tokens = await deps.gmail.exchangeCode(query.code);
     } catch (error) {
       deps.logger.warn({ err: error }, 'OAuth code exchange failed');
-      oauthResult(req, res, 400, { error: 'oauth_exchange_failed' });
+      await oauthResult(req, res, 400, { error: 'oauth_exchange_failed' });
       return;
     }
 
     const profile = await deps.gmail.getProfile(tokens.refreshToken);
-    const watch = await deps.gmail.watch(
-      tokens.refreshToken,
-      deps.config.PUBSUB_TOPIC,
-    );
+    const watch = await deps.gmail.watch(tokens.refreshToken, topic);
 
     const mailbox = await upsertMailbox(deps.db, {
       ownerId: stateOwner,
@@ -263,6 +296,19 @@ export function createApp(deps: AppDeps): Express {
     res.status(204).end();
   });
 
+  app.use(
+    '/dashboard/api/config',
+    auth,
+    createConfigApi({
+      db: deps.db,
+      runtime: deps.runtime,
+      gmail: deps.gmail,
+      cipher: deps.cipher,
+      logger: deps.logger,
+      ownerId,
+    }),
+  );
+
   app.use('/dashboard/api', (_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
@@ -302,6 +348,17 @@ export function createApp(deps: AppDeps): Express {
   }
 
   app.post('/webhook/gmail', async (req, res) => {
+    const runtime = await deps.runtime.get();
+    if (runtime.pubsub.verify && !runtime.pubsub.configured) {
+      res.status(503).json({
+        error: 'not_configured',
+        section: 'pubsub',
+        message:
+          'Pub/Sub verification is enabled but the topic, audience, or push service account is not configured.',
+      });
+      return;
+    }
+
     const verified = await deps.pubsubVerifier.verify(
       req.header('authorization'),
     );
@@ -481,7 +538,17 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get('/settings', auth, async (_req, res) => {
-    res.json({ settings: await readSettings(deps.db, deps.config) });
+    const [settings, runtime] = await Promise.all([
+      readSettings(deps.db),
+      deps.runtime.get(),
+    ]);
+    res.json({
+      settings: {
+        ...settings,
+        model: runtime.ai.model ?? '',
+        discordChannelId: runtime.discord.channelId ?? '',
+      },
+    });
   });
 
   app.put('/settings', auth, async (req, res) => {
@@ -491,8 +558,33 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
 
-    const settings = await updateSettings(deps.db, deps.config, parsed.data);
-    res.json({ settings });
+    const settings = await updateSettings(deps.db, {
+      systemPrompt: parsed.data.systemPrompt,
+      userPromptTemplate: parsed.data.userPromptTemplate,
+      temperature: parsed.data.temperature,
+      enabled: parsed.data.enabled,
+    });
+    const { config } = await applyConfigPatch(
+      {
+        db: deps.db,
+        runtime: deps.runtime,
+        gmail: deps.gmail,
+        cipher: deps.cipher,
+        logger: deps.logger,
+        ownerId: deps.config.DEFAULT_OWNER_ID,
+      },
+      {
+        aiModel: parsed.data.model ?? null,
+        discordChannelId: parsed.data.discordChannelId ?? null,
+      },
+    );
+    res.json({
+      settings: {
+        ...settings,
+        model: config.sections.ai.model.value ?? '',
+        discordChannelId: config.sections.discord.channelId.value ?? '',
+      },
+    });
   });
 
   app.post('/ai/test', auth, async (req, res) => {
@@ -502,7 +594,7 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
 
-    const settings = await readSettings(deps.db, deps.config);
+    const settings = await readSettings(deps.db);
     try {
       const decision = await deps.ai.analyze(
         {
@@ -522,6 +614,14 @@ export function createApp(deps: AppDeps): Express {
         },
       });
     } catch (error) {
+      if (error instanceof NotConfiguredError) {
+        res.status(503).json({
+          error: 'not_configured',
+          section: 'ai',
+          message: error.message,
+        });
+        return;
+      }
       const detail = error instanceof Error ? error.message : String(error);
       deps.logger.warn({ err: error }, 'AI dry run failed');
       res.status(502).json({ error: 'ai_failed', detail });
@@ -529,15 +629,24 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get('/discord/status', auth, async (_req, res) => {
-    const settings = await readSettings(deps.db, deps.config);
+    const runtime = await deps.runtime.get();
+    if (!runtime.discord.configured) {
+      res.status(503).json({
+        error: 'not_configured',
+        section: 'discord',
+        message:
+          'Discord is not configured. Add a bot token and channel in Settings → Discord.',
+      });
+      return;
+    }
     try {
       const [bot, channel] = await Promise.all([
         deps.discord.getBot(),
-        deps.discord.getChannel(settings.discordChannelId),
+        deps.discord.getChannel(runtime.discord.channelId!),
       ]);
       res.json({
         ok: true,
-        channelId: settings.discordChannelId,
+        channelId: runtime.discord.channelId,
         bot,
         channel,
       });
@@ -545,17 +654,26 @@ export function createApp(deps: AppDeps): Express {
       const detail = error instanceof Error ? error.message : String(error);
       res.json({
         ok: false,
-        channelId: settings.discordChannelId,
+        channelId: runtime.discord.channelId,
         detail,
       });
     }
   });
 
   app.post('/discord/test', auth, async (_req, res) => {
-    const settings = await readSettings(deps.db, deps.config);
+    const runtime = await deps.runtime.get();
+    if (!runtime.discord.configured) {
+      res.status(503).json({
+        error: 'not_configured',
+        section: 'discord',
+        message:
+          'Discord is not configured. Add a bot token and channel in Settings → Discord.',
+      });
+      return;
+    }
     try {
       const messageId = await deps.discord.post(
-        settings.discordChannelId,
+        runtime.discord.channelId!,
         'Gmail → Discord bridge test message. Delivery is configured correctly.',
       );
       res.json({ ok: true, messageId });

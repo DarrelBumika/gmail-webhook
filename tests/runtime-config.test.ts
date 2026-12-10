@@ -1,0 +1,512 @@
+import { describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
+import { TokenCipher, deriveStateKey } from '../src/crypto';
+import { createApp } from '../src/app';
+import type { Db } from '../src/db';
+import { createLogger } from '../src/logger';
+import { applyConfigPatch } from '../src/services/config-store';
+import { createAiClient } from '../src/services/ai';
+import { createDiscordClient } from '../src/services/discord';
+import {
+  createRuntimeConfigProvider,
+  resolveRuntime,
+  type RuntimeRow,
+} from '../src/runtime-config';
+import { configEnv, jsonResponse, testConfig } from './support';
+import type { Queues } from '../src/queues';
+import type { GmailGateway } from '../src/gmail/client';
+
+const key = Buffer.alloc(32, 11);
+const cipher = new TokenCipher(key);
+const config = testConfig();
+const stateKey = deriveStateKey(key);
+
+const emptyRow: RuntimeRow = {
+  google_client_id: null,
+  google_client_secret: null,
+  pubsub_topic: null,
+  pubsub_audience: null,
+  pubsub_service_account: null,
+  ai_base_url: null,
+  ai_api_key: null,
+  ai_model: null,
+  ai_timeout_ms: null,
+  discord_bot_token: null,
+  discord_channel_id: null,
+  discord_timeout_ms: null,
+  discord_max_chunks: null,
+  public_base_url: null,
+  message_body_max_chars: null,
+  updated_at: new Date(),
+};
+
+const settingsRow = {
+  system_prompt: 'System',
+  user_prompt_template: 'Subject: {subject}\n{body}',
+  temperature: '0.2',
+  enabled: true,
+  version: 1,
+  updated_at: new Date(),
+};
+
+function createMemoryDb(initial: RuntimeRow) {
+  const state = { row: { ...initial, updated_at: new Date() } };
+  const query = vi.fn(async (text: string, params?: unknown[]) => {
+    const sql = text.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (sql.startsWith('select google_client_id') && sql.includes('from runtime_config')) {
+      return { rows: [state.row], rowCount: 1 };
+    }
+    if (sql.startsWith('update runtime_config')) {
+      const assignments = [...sql.matchAll(/(\w+) = \$\d+/g)].map((match) => ({
+        column: match[1],
+        index: Number(match[0].match(/\$(\d+)/)?.[1]) - 1,
+      }));
+      for (const assignment of assignments) {
+        (state.row as unknown as Record<string, unknown>)[assignment.column] =
+          params?.[assignment.index];
+      }
+      return { rows: [state.row], rowCount: 1 };
+    }
+    if (sql.startsWith('insert into settings')) return { rows: [], rowCount: 1 };
+    if (sql.startsWith('select system_prompt')) {
+      return { rows: [settingsRow], rowCount: 1 };
+    }
+    if (sql.startsWith('update mailboxes')) {
+      return { rows: [{ id: 'mailbox-1' }], rowCount: 1 };
+    }
+    if (sql.startsWith('select id, email, encrypted_refresh_token')) {
+      return {
+        rows: [
+          {
+            id: 'mailbox-1',
+            email: 'user@example.com',
+            encrypted_refresh_token: cipher.encrypt('refresh-token'),
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+    return { rows: [], rowCount: 0 };
+  });
+  return { db: { query } as unknown as Db, state };
+}
+
+function createMemoryDbWithRuntime(initial: RuntimeRow) {
+  const created = createMemoryDb(initial);
+  const runtime = createRuntimeConfigProvider({
+    db: created.db,
+    cipher,
+    env: configEnv(config),
+    ttlMs: 0,
+  });
+  return { ...created, runtime };
+}
+
+function createQueues(): Queues {
+  return {
+    sync: { add: vi.fn(async () => ({})) },
+    delivery: { add: vi.fn(async () => ({})) },
+    scheduler: { upsertJobScheduler: vi.fn() },
+  } as unknown as Queues;
+}
+
+function createGmail(): GmailGateway {
+  return {
+    createAuthUrl: vi.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth'),
+    exchangeCode: vi.fn(),
+    getProfile: vi.fn(),
+    watch: vi.fn(async () => ({ expiration: new Date('2027-01-01T00:00:00Z') })),
+    stopWatch: vi.fn(),
+    revokeToken: vi.fn(),
+    listHistory: vi.fn(),
+    listMessagesAfter: vi.fn(),
+    getMessage: vi.fn(),
+  } as unknown as GmailGateway;
+}
+
+function createAppWithRuntime(row: RuntimeRow, appConfig = config) {
+  const { db, state } = createMemoryDb(row);
+  const runtime = createRuntimeConfigProvider({
+    db,
+    cipher,
+    env: configEnv(appConfig),
+    ttlMs: 0,
+  });
+  const app = createApp({
+    config: appConfig,
+    runtime,
+    db,
+    queues: createQueues(),
+    gmail: createGmail(),
+    ai: createAiClient(runtime),
+    discord: createDiscordClient(runtime),
+    cipher,
+    pubsubVerifier: { verify: vi.fn(async () => true) },
+    logger: createLogger('silent', 'test'),
+    stateKey,
+  });
+  return { app, db, state, runtime };
+}
+
+async function login(app: any): Promise<string> {
+  const response = await request(app)
+    .post('/dashboard/api/login')
+    .send({ password: config.DASHBOARD_PASSWORD })
+    .expect(200);
+  const cookies = response.headers['set-cookie'] as unknown as string[];
+  return cookies[0];
+}
+
+describe('runtime config precedence', () => {
+  it('uses the database value over the environment', () => {
+    const runtime = resolveRuntime(
+      {
+        ...emptyRow,
+        ai_model: 'db-model',
+        ai_base_url: 'https://db.example/v1',
+        public_base_url: 'https://db.example',
+      },
+      configEnv(config),
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.ai.model).toBe('db-model');
+    expect(runtime.sources.aiModel).toBe('database');
+    expect(runtime.ai.baseUrl).toBe('https://db.example/v1');
+    expect(runtime.publicBaseUrl).toBe('https://db.example');
+    expect(runtime.google.redirectUri).toBe(
+      'https://db.example/auth/google/callback',
+    );
+    expect(runtime.pubsub.pushEndpoint).toBe('https://db.example/webhook/gmail');
+    expect(runtime.dashboardUrl).toBe('https://db.example/dashboard');
+  });
+
+  it('falls back to the environment when the row is empty', () => {
+    const runtime = resolveRuntime(
+      emptyRow,
+      configEnv(config),
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.ai.model).toBe('test-model');
+    expect(runtime.sources.aiModel).toBe('environment');
+    expect(runtime.ai.baseUrl).toBe('https://api.openai.com/v1');
+  });
+
+  it('applies built-in defaults when nothing is configured', () => {
+    const runtime = resolveRuntime(
+      emptyRow,
+      {},
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.ai.baseUrl).toBe('https://api.openai.com/v1');
+    expect(runtime.ai.timeoutMs).toBe(30_000);
+    expect(runtime.discord.timeoutMs).toBe(10_000);
+    expect(runtime.discord.maxChunks).toBe(3);
+    expect(runtime.messageBodyMaxChars).toBe(20_000);
+    expect(runtime.publicBaseUrl).toBeNull();
+    expect(runtime.sources.aiModel).toBe('default');
+  });
+
+  it('applies a patch without touching unrelated fields', async () => {
+    const { db, runtime } = createMemoryDbWithRuntime({
+      ...emptyRow,
+      ai_model: 'keep-me',
+      discord_channel_id: '123456789012345678',
+    });
+    const next = await applyConfigPatch(
+      {
+        db,
+        runtime,
+        gmail: createGmail(),
+        cipher,
+        logger: createLogger('silent', 'test'),
+        ownerId: 'owner-1',
+      },
+      { aiModel: 'patched' },
+    );
+
+    expect(next.config.sections.ai.model.value).toBe('patched');
+    expect(next.config.sections.discord.channelId.value).toBe(
+      '123456789012345678',
+    );
+  });
+});
+
+describe('runtime config secrets', () => {
+  it('stores secrets encrypted and returns only last4', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      google_client_secret: cipher.encrypt('google-secret-1234'),
+      ai_api_key: cipher.encrypt('ai-secret-5678'),
+      discord_bot_token: cipher.encrypt('bot-token-9012'),
+    };
+    const { app } = createAppWithRuntime(row);
+
+    const cookie = await login(app);
+    const response = await request(app)
+      .get('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .expect(200);
+
+    const json = JSON.stringify(response.body);
+    expect(json).not.toContain('google-secret-1234');
+    expect(json).not.toContain('ai-secret-5678');
+    expect(json).not.toContain('bot-token-9012');
+    expect(response.body.config.sections.ai.apiKey).toMatchObject({
+      configured: true,
+      last4: '5678',
+    });
+    expect(response.body.config.sections.google.clientSecret).toMatchObject({
+      configured: true,
+      last4: '1234',
+    });
+    expect(response.body.config.sections.discord.botToken).toMatchObject({
+      configured: true,
+      last4: '9012',
+    });
+  });
+
+  it('keeps the existing secret when a patch omits it', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_api_key: cipher.encrypt('keep-me-0000'),
+    };
+    const { app, state } = createAppWithRuntime(row);
+    const cookie = await login(app);
+
+    await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiModel: 'other-model' })
+      .expect(200);
+
+    expect(state.row.ai_api_key).not.toBe('keep-me-0000');
+    expect(state.row.ai_api_key).toContain('v1.');
+    const response = await request(app)
+      .get('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(response.body.config.sections.ai.apiKey.last4).toBe('0000');
+  });
+
+  it('clears a secret only on an explicit clear', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_api_key: cipher.encrypt('remove-me-0000'),
+    };
+    const { app, state } = createAppWithRuntime(row);
+    const cookie = await login(app);
+
+    await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ clearAiApiKey: true })
+      .expect(200);
+
+    expect(state.row.ai_api_key).toBe('');
+    const response = await request(app)
+      .get('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(response.body.config.sections.ai.apiKey.configured).toBe(false);
+    expect(response.body.config.sections.ai.apiKey.last4).toBeNull();
+  });
+
+  it('rejects invalid values before writing', async () => {
+    const row: RuntimeRow = { ...emptyRow, ai_model: 'keep-me' };
+    const { app, state } = createAppWithRuntime(row);
+    const cookie = await login(app);
+
+    const response = await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiBaseUrl: 'ftp://example.com' })
+      .expect(400);
+
+    expect(response.body.error).toBe('invalid_request');
+    expect(response.body.issues[0].path).toBe('aiBaseUrl');
+    expect(state.row.ai_model).toBe('keep-me');
+  });
+
+  it('requires a session for the config routes', async () => {
+    const { app } = createAppWithRuntime({ ...emptyRow });
+    await request(app).get('/dashboard/api/config').expect(401);
+    await request(app)
+      .put('/dashboard/api/config')
+      .send({ aiModel: 'x' })
+      .expect(401);
+  });
+});
+
+describe('runtime config propagation', () => {
+  it('uses a saved base URL, key and model without a restart', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_base_url: 'https://old-ai.example/v1',
+      ai_api_key: cipher.encrypt('old-key'),
+      ai_model: 'old-model',
+    };
+    const { db, runtime } = createMemoryDbWithRuntime(row);
+    const gmail = createGmail();
+    const applied = await applyConfigPatch(
+      {
+        db,
+        runtime,
+        gmail,
+        cipher,
+        logger: createLogger('silent', 'test'),
+        ownerId: 'owner-1',
+      },
+      {
+        aiBaseUrl: 'https://new-ai.example/v1',
+        aiApiKey: 'new-key',
+        aiModel: 'new-model',
+      },
+    );
+    expect(applied.config.sections.ai.model.value).toBe('new-model');
+
+    const captured: { url?: string; auth?: string; model?: string } = {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | Request, init?: RequestInit) => {
+        captured.url = String(input);
+        captured.auth = new Headers(init?.headers).get('authorization') ?? undefined;
+        captured.model = JSON.parse(String(init?.body)).model;
+        return jsonResponse({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  notify: true,
+                  message: 'Posted',
+                  reason: 'Test',
+                }),
+              },
+            },
+          ],
+        });
+      }),
+    );
+
+    const ai = createAiClient(runtime);
+    await ai.analyze(
+      {
+        mailbox: 'user@example.com',
+        sender: 'Alice <alice@example.com>',
+        subject: 'Hello',
+        receivedAt: new Date(),
+        body: 'Body',
+      },
+      { systemPrompt: 'System', userPromptTemplate: '{body}', temperature: 0, enabled: true, version: 1 },
+    );
+
+    expect(captured.url).toBe('https://new-ai.example/v1/chat/completions');
+    expect(captured.model).toBe('new-model');
+    expect(captured.auth).toBe('Bearer new-key');
+    expect(captured.auth).not.toContain('old-key');
+    vi.unstubAllGlobals();
+  });
+
+  it('re-registers watches when the Pub/Sub topic changes', async () => {
+    const { db, runtime } = createMemoryDbWithRuntime({
+      ...emptyRow,
+      pubsub_topic: 'projects/old/topics/one',
+    });
+    const gmail = createGmail();
+    const applied = await applyConfigPatch(
+      {
+        db,
+        runtime,
+        gmail,
+        cipher,
+        logger: createLogger('silent', 'test'),
+        ownerId: 'owner-1',
+      },
+      { pubsubTopic: 'projects/new/topics/two' },
+    );
+
+    expect(gmail.watch).toHaveBeenCalledWith(
+      'refresh-token',
+      'projects/new/topics/two',
+    );
+    expect(applied.followUps.watches).toHaveLength(1);
+    expect(applied.followUps.watches[0].ok).toBe(true);
+  });
+
+  it('marks mailboxes for reconnect when the Google client changes', async () => {
+    const { db, runtime } = createMemoryDbWithRuntime({
+      ...emptyRow,
+      google_client_id: 'old-client',
+      google_client_secret: cipher.encrypt('old-secret'),
+    });
+    const gmail = createGmail();
+    const applied = await applyConfigPatch(
+      {
+        db,
+        runtime,
+        gmail,
+        cipher,
+        logger: createLogger('silent', 'test'),
+        ownerId: 'owner-1',
+      },
+      { googleClientId: 'new-client' },
+    );
+
+    expect(applied.followUps.reconnectRequired).toBe(1);
+    expect(applied.followUps.warnings).toContain(
+      'Stored refresh tokens belong to the previous Google OAuth client. Reconnect each mailbox.',
+    );
+  });
+});
+
+describe('unconfigured runtime', () => {
+  it('rejects the webhook with 503 when Pub/Sub verification has no config', async () => {
+    const { app } = createAppWithRuntime(
+      {
+        ...emptyRow,
+        pubsub_topic: null,
+        pubsub_audience: null,
+        pubsub_service_account: null,
+      },
+      testConfig({ PUBSUB_VERIFY: 'true' }),
+    );
+    const response = await request(app).post('/webhook/gmail').send({}).expect(503);
+    expect(response.body.error).toBe('not_configured');
+    expect(response.body.section).toBe('pubsub');
+  });
+
+  it('refuses OAuth connect when Google is not configured', async () => {
+    const { app } = createAppWithRuntime(
+      { ...emptyRow },
+      testConfig({
+        GOOGLE_CLIENT_ID: undefined as unknown as string,
+        GOOGLE_CLIENT_SECRET: undefined as unknown as string,
+        GOOGLE_REDIRECT_URI: undefined as unknown as string,
+      }),
+    );
+    const cookie = await login(app);
+    const response = await request(app)
+      .get('/auth/google')
+      .set('Cookie', cookie)
+      .expect(503);
+    expect(response.body.error).toBe('not_configured');
+    expect(response.body.section).toBe('google');
+  });
+
+  it('reports not configured for the AI test endpoint', async () => {
+    const { app } = createAppWithRuntime(
+      { ...emptyRow },
+      testConfig({ AI_API_KEY: undefined as unknown as string }),
+    );
+    const cookie = await login(app);
+    const response = await request(app)
+      .post('/ai/test')
+      .set('Cookie', cookie)
+      .send({ body: 'Hello' })
+      .expect(503);
+    expect(response.body.error).toBe('not_configured');
+    expect(response.body.section).toBe('ai');
+  });
+});

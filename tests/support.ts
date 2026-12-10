@@ -1,4 +1,12 @@
 import { loadConfig, type Config } from '../src/config';
+import {
+  applyRuntimeOverrides,
+  resolveRuntime,
+  staticRuntimeProvider,
+  type ConfigPatch,
+  type RuntimeConfigProvider,
+  type RuntimeRow,
+} from '../src/runtime-config';
 
 export const baseEnv: NodeJS.ProcessEnv = {
   NODE_ENV: 'test',
@@ -35,4 +43,59 @@ export function jsonResponse(
     headers: { 'content-type': 'application/json' },
     ...init,
   });
+}
+
+const emptyRuntimeRow: RuntimeRow = {
+  google_client_id: null,
+  google_client_secret: null,
+  pubsub_topic: null,
+  pubsub_audience: null,
+  pubsub_service_account: null,
+  ai_base_url: null,
+  ai_api_key: null,
+  ai_model: null,
+  ai_timeout_ms: null,
+  discord_bot_token: null,
+  discord_channel_id: null,
+  discord_timeout_ms: null,
+  discord_max_chunks: null,
+  public_base_url: null,
+  message_body_max_chars: null,
+  updated_at: new Date(),
+};
+
+export function configEnv(config: Config): NodeJS.ProcessEnv {
+  return {
+    GOOGLE_CLIENT_ID: config.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: config.GOOGLE_CLIENT_SECRET,
+    GOOGLE_REDIRECT_URI: config.GOOGLE_REDIRECT_URI,
+    PUBSUB_TOPIC: config.PUBSUB_TOPIC,
+    PUBSUB_VERIFY: config.PUBSUB_VERIFY ? 'true' : 'false',
+    PUBSUB_AUDIENCE: config.PUBSUB_AUDIENCE,
+    PUBSUB_SERVICE_ACCOUNT: config.PUBSUB_SERVICE_ACCOUNT,
+    AI_BASE_URL: config.AI_BASE_URL,
+    AI_API_KEY: config.AI_API_KEY,
+    AI_MODEL: config.AI_MODEL,
+    AI_TIMEOUT_MS: String(config.AI_TIMEOUT_MS),
+    DISCORD_BOT_TOKEN: config.DISCORD_BOT_TOKEN,
+    DISCORD_CHANNEL_ID: config.DISCORD_CHANNEL_ID,
+    DISCORD_TIMEOUT_MS: String(config.DISCORD_TIMEOUT_MS),
+    DISCORD_MAX_CHUNKS: String(config.DISCORD_MAX_CHUNKS),
+    DASHBOARD_URL: config.DASHBOARD_URL,
+    MESSAGE_BODY_MAX_CHARS: String(config.MESSAGE_BODY_MAX_CHARS),
+  };
+}
+
+export function testRuntime(
+  config: Config,
+  patch?: ConfigPatch,
+): RuntimeConfigProvider {
+  const runtime = resolveRuntime(emptyRuntimeRow, configEnv(config), {
+    googleClientSecret: config.GOOGLE_CLIENT_SECRET ?? null,
+    aiApiKey: config.AI_API_KEY ?? null,
+    discordBotToken: config.DISCORD_BOT_TOKEN ?? null,
+  });
+  return staticRuntimeProvider(
+    patch ? applyRuntimeOverrides(runtime, patch) : runtime,
+  );
 }

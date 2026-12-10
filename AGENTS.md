@@ -41,14 +41,19 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/ai.ts` — prompt rendering, OpenAI-compatible request, JSON validation.
 - `src/services/discord.ts` — bot-token REST posts, chunking, rate-limit handling.
 - `src/services/deliveries.ts` — delivery state machine, retry, manual retry, pending sweep.
-- `src/services/settings.ts` — singleton prompt/settings row with env fallbacks.
+- `src/services/settings.ts` — singleton prompt/temperature row (no model or channel; those live in `runtime_config`).
+- `src/runtime-config.ts` — effective config resolution (database > env > default), TTL-cached provider, explicit-clear sentinel.
+- `src/config-view.ts` — redacted DTO for the dashboard (secrets expose only `last4`).
+- `src/redact.ts` — secret redaction for logs and provider errors.
+- `src/services/config-store.ts` — encrypts secrets and writes a single `runtime_config` row.
+- `src/services/config-api.ts` — `/dashboard/api/config` GET/PATCH/test router.
 - `src/services/messages.ts` — monitoring queries for the dashboard.
 - `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
 - `src/security/` — OAuth state, API key, Pub/Sub OIDC verification.
 - `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
-- `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production.
+- `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production. Settings pages edit `runtime_config`; the Overview setup checklist reads `/dashboard/api/config`.
 - `docker-compose.yml` — local Postgres and Redis.
 - `docker-compose.prod.yml`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker. The dashboard is built into the API image; the stack pulls `IMAGE_REPO:IMAGE_TAG` from GHCR, and only the API publishes a loopback port for an external HTTPS reverse proxy. The one-shot `migrate` service runs before api/worker on every `up -d` and is idempotent.
 - `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail + mocked fetch for AI/Discord); keep it service-free.
@@ -67,13 +72,14 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`.
 - Retries are 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour. Network errors, timeouts, 429, 5xx, and invalid AI JSON are retryable. 400/401/403/404/413/422 are permanent and fail immediately.
 - Delivery status is `pending`, `delivered`, `failed`, or `skipped`. A retry resumes at `failed_stage`; a skip is terminal and never becomes a post.
-- `settings` is a single row. `settings.enabled` pauses delivery while sync keeps storing mail. Model and channel fall back to `AI_MODEL` and `DISCORD_CHANNEL_ID`.
-- AI and Discord secrets stay in the environment. The dashboard is a static SPA that calls same-origin `/dashboard/api` with a signed httpOnly session cookie; the API key is never sent to the browser, and neither are AI or Discord secrets.
+- `settings` is a single row holding only the prompt, temperature and pause flag; `settings.enabled` pauses delivery while sync keeps storing mail. Model and Discord channel live in `runtime_config`.
+- `runtime_config` is a single row (`id = 1`) holding every runtime value. Precedence at read time: dashboard value > environment variable > built-in default. Secrets are AES-256-GCM ciphertext encrypted with `TOKEN_ENCRYPTION_KEY`; the API never returns them, only `{configured, last4}`. An explicit clear writes an empty string (not null) so the environment fallback is bypassed; null means "not set, fall back to env".
+- Runtime changes are read per use by a TTL-cached provider (5s) and invalidated on save, so API and worker pick them up without a restart. Unconfigured features never crash boot: the webhook returns 503 when verification is enabled but Pub/Sub is incomplete, deliveries stay pending with `not configured: <section>`, and OAuth connect returns a clear 503.
 - The dashboard SPA is served by the API when `DASHBOARD_DIST` (or `dashboard/dist`) contains `index.html`; unknown `/dashboard` GET/HEAD paths fall back to `index.html`, and `/dashboard/api/*` returns JSON 404.
 - Migration `004` marks deliveries left pending by the old bridge as `failed` with `last_error = 'legacy hermes delivery'`, so old mail is never posted to Discord.
 - Prod migrations run automatically before api/worker via the one-shot `migrate` service; it records applied files in `schema_migrations` and serializes runners with a Postgres advisory lock. Manual override: `docker compose -f docker-compose.prod.yml run --rm migrate`.
 - The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message. Attachments are never fetched.
-- Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, and `DASHBOARD_URL` from `.env` values; edit `x-app-env`, not per-service copies. api/worker wait for the one-shot `migrate` service (`service_completed_successfully`) and do not start if it fails. Production pulls a pinned GHCR image tag or digest; CI builds and pushes multi-arch images on main and `v*` tags, and the deploy path does not build.
+- Prod compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from the dashboard's `PUBLIC_BASE_URL` (with the old env vars remaining optional fallbacks). Edit `x-app-env`, not per-service copies. api/worker wait for the one-shot `migrate` service (`service_completed_successfully`) and do not start if it fails. Production pulls a pinned GHCR image tag or digest; CI builds and pushes multi-arch images on main and `v*` tags, and the deploy path does not build.
 - Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
 - Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages and deliveries.
 

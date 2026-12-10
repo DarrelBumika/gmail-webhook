@@ -114,7 +114,11 @@ Removed by this spec: `src/services/hermes.ts`, `src/security/hermesSignature.ts
 
 ### `settings`
 
-Single row (`id = 1`): `system_prompt`, `user_prompt_template`, `model`, `temperature`, `discord_channel_id`, `enabled`, `version`, `updated_at`. Model and channel fall back to `AI_MODEL` and `DISCORD_CHANNEL_ID` when null.
+Single row (`id = 1`): `system_prompt`, `user_prompt_template`, `temperature`, `enabled`, `version`, `updated_at`. Model and Discord channel live in `runtime_config`.
+
+### `runtime_config`
+
+Single row (`id = 1`) with one column per runtime value: `google_client_id`, `google_client_secret`, `pubsub_topic`, `pubsub_audience`, `pubsub_service_account`, `ai_base_url`, `ai_api_key`, `ai_model`, `ai_timeout_ms`, `discord_bot_token`, `discord_channel_id`, `discord_timeout_ms`, `discord_max_chunks`, `public_base_url`, `message_body_max_chars`, `updated_at`. Secret columns are AES-256-GCM ciphertext (`v1.iv.tag.data`, base64url) produced by `src/crypto.ts` with `TOKEN_ENCRYPTION_KEY`; an empty string means the dashboard explicitly cleared the value and blocks the environment fallback, while null means unset (the env fallback applies). Effective values resolve dashboard → environment → default and are read through a TTL-cached provider (5s) invalidated on save. The API never returns secret values, only `{configured, last4}`.
 
 ## 7. Delivery pipeline
 
@@ -252,9 +256,9 @@ Core: `NODE_ENV`, `PORT`, `LOG_LEVEL`, `DATABASE_URL`, `REDIS_URL`, `API_KEY`, `
 
 Google/Pub/Sub: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `PUBSUB_TOPIC`, `PUBSUB_VERIFY`, `PUBSUB_AUDIENCE`, `PUBSUB_SERVICE_ACCOUNT`.
 
-AI: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`.
+AI (env fallback; the dashboard wins): `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`.
 
-Discord: `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_TIMEOUT_MS`, `DISCORD_MAX_CHUNKS`.
+Discord (env fallback; the dashboard wins): `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_TIMEOUT_MS`, `DISCORD_MAX_CHUNKS`.
 
 Dashboard: `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET`, `DASHBOARD_URL`.
 

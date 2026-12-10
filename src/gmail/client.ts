@@ -1,5 +1,6 @@
 import { google, type gmail_v1 } from 'googleapis';
-import type { Config } from '../config';
+import type { RuntimeConfigProvider } from '../runtime-config';
+import { NotConfiguredError } from '../errors';
 import {
   collectHistoryMessageIds,
   extractMessage,
@@ -29,7 +30,7 @@ export interface HistoryPage {
 }
 
 export interface GmailGateway {
-  createAuthUrl(state: string): string;
+  createAuthUrl(state: string): Promise<string>;
   exchangeCode(code: string): Promise<OAuthTokens>;
   getProfile(refreshToken: string): Promise<GmailProfile>;
   watch(refreshToken: string, topicName: string): Promise<WatchResult>;
@@ -46,25 +47,42 @@ export interface GmailGateway {
 
 const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
 
-export function createGmailGateway(config: Config): GmailGateway {
-  const oauth = new google.auth.OAuth2(
-    config.GOOGLE_CLIENT_ID,
-    config.GOOGLE_CLIENT_SECRET,
-    config.GOOGLE_REDIRECT_URI,
-  );
-
-  const clientFor = (refreshToken: string): gmail_v1.Gmail => {
-    const auth = new google.auth.OAuth2(
-      config.GOOGLE_CLIENT_ID,
-      config.GOOGLE_CLIENT_SECRET,
-      config.GOOGLE_REDIRECT_URI,
+export function createGmailGateway(
+  runtime: RuntimeConfigProvider,
+): GmailGateway {
+  const credentials = async (refreshToken?: string) => {
+    const config = await runtime.get();
+    if (
+      !config.google.clientId ||
+      !config.google.clientSecret ||
+      !config.google.redirectUri
+    ) {
+      throw new NotConfiguredError('google');
+    }
+    const oauth = new google.auth.OAuth2(
+      config.google.clientId,
+      config.google.clientSecret,
+      config.google.redirectUri,
     );
-    auth.setCredentials({ refresh_token: refreshToken });
-    return google.gmail({ version: 'v1', auth });
+    if (refreshToken) oauth.setCredentials({ refresh_token: refreshToken });
+    return { oauth, gmail: google.gmail({ version: 'v1', auth: oauth }) };
   };
 
   return {
-    createAuthUrl(state) {
+    async createAuthUrl(state) {
+      const config = await runtime.get();
+      if (
+        !config.google.clientId ||
+        !config.google.clientSecret ||
+        !config.google.redirectUri
+      ) {
+        throw new NotConfiguredError('google');
+      }
+      const oauth = new google.auth.OAuth2(
+        config.google.clientId,
+        config.google.clientSecret,
+        config.google.redirectUri,
+      );
       return oauth.generateAuthUrl({
         access_type: 'offline',
         prompt: 'consent',
@@ -75,6 +93,7 @@ export function createGmailGateway(config: Config): GmailGateway {
     },
 
     async exchangeCode(code) {
+      const { oauth } = await credentials();
       const { tokens } = await oauth.getToken(code);
       if (!tokens.refresh_token) {
         throw new Error(
@@ -88,7 +107,7 @@ export function createGmailGateway(config: Config): GmailGateway {
     },
 
     async getProfile(refreshToken) {
-      const gmail = clientFor(refreshToken);
+      const { gmail } = await credentials(refreshToken);
       const { data } = await gmail.users.getProfile({ userId: 'me' });
       if (!data.emailAddress || !data.historyId) {
         throw new Error('Gmail profile is missing emailAddress or historyId');
@@ -97,7 +116,7 @@ export function createGmailGateway(config: Config): GmailGateway {
     },
 
     async watch(refreshToken, topicName) {
-      const gmail = clientFor(refreshToken);
+      const { gmail } = await credentials(refreshToken);
       const { data } = await gmail.users.watch({
         userId: 'me',
         requestBody: { topicName, labelIds: ['INBOX'] },
@@ -116,16 +135,17 @@ export function createGmailGateway(config: Config): GmailGateway {
     },
 
     async stopWatch(refreshToken) {
-      const gmail = clientFor(refreshToken);
+      const { gmail } = await credentials(refreshToken);
       await gmail.users.stop({ userId: 'me' });
     },
 
     async revokeToken(token) {
+      const { oauth } = await credentials();
       await oauth.revokeToken(token);
     },
 
     async listHistory(refreshToken, startHistoryId, pageToken) {
-      const gmail = clientFor(refreshToken);
+      const { gmail } = await credentials(refreshToken);
       const { data } = await gmail.users.history.list({
         userId: 'me',
         startHistoryId,
@@ -141,7 +161,7 @@ export function createGmailGateway(config: Config): GmailGateway {
     },
 
     async listMessagesAfter(refreshToken, after) {
-      const gmail = clientFor(refreshToken);
+      const { gmail } = await credentials(refreshToken);
       // Back up one second so a boundary message is never skipped; dedupe handles it.
       const query = `after:${Math.max(
         0,
@@ -168,7 +188,8 @@ export function createGmailGateway(config: Config): GmailGateway {
     },
 
     async getMessage(refreshToken, id) {
-      const gmail = clientFor(refreshToken);
+      const config = await runtime.get();
+      const { gmail } = await credentials(refreshToken);
       try {
         // `full` costs the same quota as `metadata` and carries the body.
         // Attachments are skipped by the parser, not fetched.
@@ -178,7 +199,7 @@ export function createGmailGateway(config: Config): GmailGateway {
           format: 'full',
         });
         if (!data.labelIds?.includes('INBOX')) return null;
-        return extractMessage(data, config.MESSAGE_BODY_MAX_CHARS);
+        return extractMessage(data, config.messageBodyMaxChars);
       } catch (error) {
         if (isGmailNotFound(error)) return null;
         throw error;

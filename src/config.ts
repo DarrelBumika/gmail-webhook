@@ -17,12 +17,13 @@ const envSchema = z
     TOKEN_ENCRYPTION_KEY: z.string().min(1),
     DEFAULT_OWNER_ID: z.string().min(1).default('default'),
 
-    GOOGLE_CLIENT_ID: z.string().min(1),
-    GOOGLE_CLIENT_SECRET: z.string().min(1),
-    GOOGLE_REDIRECT_URI: z.string().url(),
+    GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+    GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+    GOOGLE_REDIRECT_URI: z.string().url().optional(),
     PUBSUB_TOPIC: z
       .string()
-      .regex(/^projects\/[^/]+\/topics\/[^/]+$/, 'must be a full Pub/Sub topic name'),
+      .regex(/^projects\/[^/]+\/topics\/[^/]+$/, 'must be a full Pub/Sub topic name')
+      .optional(),
     PUBSUB_VERIFY: booleanString
       .default('true')
       .transform((value) => value === 'true'),
@@ -30,14 +31,15 @@ const envSchema = z
     PUBSUB_SERVICE_ACCOUNT: z.string().email().optional(),
 
     AI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
-    AI_API_KEY: z.string().min(1),
-    AI_MODEL: z.string().min(1),
+    AI_API_KEY: z.string().min(1).optional(),
+    AI_MODEL: z.string().min(1).optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
 
-    DISCORD_BOT_TOKEN: z.string().min(1),
+    DISCORD_BOT_TOKEN: z.string().min(1).optional(),
     DISCORD_CHANNEL_ID: z
       .string()
-      .regex(/^\d{5,32}$/, 'must be a Discord channel id'),
+      .regex(/^\d{5,32}$/, 'must be a Discord channel id')
+      .optional(),
     DISCORD_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
     DISCORD_MAX_CHUNKS: z.coerce.number().int().min(1).max(10).default(3),
 
@@ -84,22 +86,9 @@ const envSchema = z
     }
     if (!value.PUBSUB_VERIFY) return;
 
-    if (!value.PUBSUB_AUDIENCE) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['PUBSUB_AUDIENCE'],
-        message: 'required when PUBSUB_VERIFY=true',
-      });
-    }
-    if (!value.PUBSUB_SERVICE_ACCOUNT) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['PUBSUB_SERVICE_ACCOUNT'],
-        message: 'required when PUBSUB_VERIFY=true',
-      });
-    }
     if (
       value.NODE_ENV === 'production' &&
+      value.GOOGLE_REDIRECT_URI &&
       !value.GOOGLE_REDIRECT_URI.startsWith('https://')
     ) {
       ctx.addIssue({

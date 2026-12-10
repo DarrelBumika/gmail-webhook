@@ -2,14 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermanentError, RetryableError } from '../src/errors';
 import { createAiClient, extractJsonObject } from '../src/services/ai';
 import type { Settings } from '../src/services/settings';
-import { jsonResponse, testConfig } from './support';
+import { jsonResponse, testConfig, testRuntime } from './support';
 
 const settings: Settings = {
   systemPrompt: 'Triage this email.',
   userPromptTemplate: 'From: {sender}\nSubject: {subject}\n\n{body}',
-  model: 'test-model',
   temperature: 0.2,
-  discordChannelId: '123456789012345678',
   enabled: true,
   version: 3,
 };
@@ -46,7 +44,7 @@ describe('AI client', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const decision = await createAiClient(testConfig()).analyze(
+    const decision = await createAiClient(testRuntime(testConfig())).analyze(
       input,
       settings,
     );
@@ -87,7 +85,7 @@ describe('AI client', () => {
       ),
     );
 
-    const decision = await createAiClient(testConfig()).analyze(
+    const decision = await createAiClient(testRuntime(testConfig())).analyze(
       input,
       settings,
     );
@@ -102,7 +100,7 @@ describe('AI client', () => {
     );
 
     await expect(
-      createAiClient(testConfig()).analyze(input, settings),
+      createAiClient(testRuntime(testConfig())).analyze(input, settings),
     ).rejects.toBeInstanceOf(RetryableError);
   });
 
@@ -113,7 +111,7 @@ describe('AI client', () => {
     );
 
     await expect(
-      createAiClient(testConfig()).analyze(input, settings),
+      createAiClient(testRuntime(testConfig())).analyze(input, settings),
     ).rejects.toBeInstanceOf(RetryableError);
   });
 
@@ -126,7 +124,7 @@ describe('AI client', () => {
     );
 
     await expect(
-      createAiClient(testConfig()).analyze(input, settings),
+      createAiClient(testRuntime(testConfig())).analyze(input, settings),
     ).rejects.toBeInstanceOf(RetryableError);
   });
 
@@ -137,7 +135,7 @@ describe('AI client', () => {
     );
 
     await expect(
-      createAiClient(testConfig()).analyze(input, settings),
+      createAiClient(testRuntime(testConfig())).analyze(input, settings),
     ).rejects.toBeInstanceOf(PermanentError);
   });
 
@@ -152,7 +150,7 @@ describe('AI client', () => {
       ),
     );
 
-    const error = await createAiClient(testConfig())
+    const error = await createAiClient(testRuntime(testConfig()))
       .analyze(input, settings)
       .catch((caught: unknown) => caught);
 
@@ -169,7 +167,7 @@ describe('AI client', () => {
     );
 
     await expect(
-      createAiClient(testConfig()).analyze(input, settings),
+      createAiClient(testRuntime(testConfig())).analyze(input, settings),
     ).rejects.toBeInstanceOf(RetryableError);
   });
 });

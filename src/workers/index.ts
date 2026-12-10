@@ -1,5 +1,6 @@
 import { Worker, type Job } from 'bullmq';
 import type { Config } from '../config';
+import type { RuntimeConfigProvider } from '../runtime-config';
 import type { TokenCipher } from '../crypto';
 import type { Db } from '../db';
 import type { GmailGateway } from '../gmail/client';
@@ -23,6 +24,7 @@ import { renewWatches } from '../services/watch';
 
 export interface WorkerDeps {
   config: Config;
+  runtime: RuntimeConfigProvider;
   db: Db;
   queues: Queues;
   gmail: GmailGateway;
@@ -60,7 +62,7 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
   const delivery = new Worker<DeliveryJob>(
     'delivery',
     async (job) => {
-      const settings = await readSettings(deps.db, deps.config);
+      const settings = await readSettings(deps.db);
       const currentAttempt = job.attemptsMade + 1;
       const maxAttempts = job.opts.attempts ?? 5;
       await deliverDelivery(
@@ -70,6 +72,7 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
           ai: deps.ai,
           discord: deps.discord,
           settings,
+          runtime: deps.runtime,
         },
         job.data.deliveryId,
         currentAttempt,
@@ -89,12 +92,17 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
     async (job) => {
       switch (job.name) {
         case 'renew-watches': {
+          const runtime = await deps.runtime.get();
+          if (!runtime.pubsub.topic) {
+            deps.logger.warn('watch renewal skipped: Pub/Sub topic is not configured');
+            break;
+          }
           const renewed = await renewWatches({
             db: deps.db,
             cipher: deps.cipher,
             gmail: deps.gmail,
             logger: deps.logger,
-            topicName: deps.config.PUBSUB_TOPIC,
+            topicName: runtime.pubsub.topic,
           });
           deps.logger.info({ renewed }, 'watch renewal complete');
           break;

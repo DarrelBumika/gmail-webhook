@@ -1,5 +1,6 @@
-import type { Config } from '../config';
-import { PermanentError, RetryableError } from '../errors';
+import type { RuntimeConfig, RuntimeConfigProvider } from '../runtime-config';
+import { NotConfiguredError, PermanentError, RetryableError } from '../errors';
+import { redactText, runtimeSecrets } from '../redact';
 
 export interface DiscordIdentity {
   id: string;
@@ -56,37 +57,54 @@ export function splitMessage(content: string, maxChunks: number): string[] {
   return chunks;
 }
 
-export function createDiscordClient(config: Config): DiscordClient {
+export function createDiscordClient(
+  runtime: RuntimeConfigProvider,
+): DiscordClient {
+  async function withConfig<T>(
+    fn: (config: RuntimeConfig) => Promise<T>,
+  ): Promise<T> {
+    const config = await runtime.get();
+    if (!config.discord.configured) throw new NotConfiguredError('discord');
+    return fn(config);
+  }
+
   async function request<T>(
+    config: RuntimeConfig,
     path: string,
     init: { method?: string; body?: string } = {},
   ): Promise<T> {
+    const secrets = runtimeSecrets(config);
     let response: Response;
     try {
       response = await fetch(`${API_BASE}${path}`, {
         method: init.method ?? 'GET',
         redirect: 'manual',
-        signal: AbortSignal.timeout(config.DISCORD_TIMEOUT_MS),
+        signal: AbortSignal.timeout(config.discord.timeoutMs),
         headers: {
-          authorization: `Bot ${config.DISCORD_BOT_TOKEN}`,
+          authorization: `Bot ${config.discord.botToken}`,
           'content-type': 'application/json',
         },
         body: init.body,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new RetryableError(`Discord request failed: ${message}`);
+      throw new RetryableError(
+        `Discord request failed: ${redactText(message, secrets)}`,
+      );
     }
 
     if (response.status >= 300 && response.status < 400) {
       throw new PermanentError(
-        `Discord redirected with ${response.status}; redirects are not followed`,
+        'Discord redirected with 3xx; redirects are not followed',
       );
     }
 
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      let detail = text.replace(/\s+/g, ' ').trim().slice(0, 300);
+      let detail = redactText(
+        text.replace(/\s+/g, ' ').trim().slice(0, 300),
+        secrets,
+      );
 
       if (response.status === 429) {
         let retryAfterMs: number | undefined;
@@ -118,35 +136,43 @@ export function createDiscordClient(config: Config): DiscordClient {
 
   return {
     async post(channelId, content) {
-      const chunks = splitMessage(content, config.DISCORD_MAX_CHUNKS);
-      if (chunks.length === 0) {
-        throw new PermanentError('Discord message is empty');
-      }
+      return withConfig(async (config) => {
+        const chunks = splitMessage(content, config.discord.maxChunks);
+        if (chunks.length === 0) {
+          throw new PermanentError('Discord message is empty');
+        }
 
-      let firstId = '';
-      for (const chunk of chunks) {
-        const message = await request<{ id: string }>(
-          `/channels/${encodeURIComponent(channelId)}/messages`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              content: chunk,
-              allowed_mentions: { parse: [] },
-            }),
-          },
-        );
-        if (!firstId) firstId = message.id;
-      }
-      return firstId;
+        let firstId = '';
+        for (const chunk of chunks) {
+          const message = await request<{ id: string }>(
+            config,
+            `/channels/${encodeURIComponent(channelId)}/messages`,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                content: chunk,
+                allowed_mentions: { parse: [] },
+              }),
+            },
+          );
+          if (!firstId) firstId = message.id;
+        }
+        return firstId;
+      });
     },
 
     getBot() {
-      return request<DiscordIdentity>('/users/@me');
+      return withConfig((config) =>
+        request<DiscordIdentity>(config, '/users/@me'),
+      );
     },
 
     getChannel(channelId) {
-      return request<DiscordChannelInfo>(
-        `/channels/${encodeURIComponent(channelId)}`,
+      return withConfig((config) =>
+        request<DiscordChannelInfo>(
+          config,
+          `/channels/${encodeURIComponent(channelId)}`,
+        ),
       );
     },
   };
