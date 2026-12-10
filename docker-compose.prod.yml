@@ -15,7 +15,8 @@ x-app-env: &app-env
   GOOGLE_REDIRECT_URI: https://${DOMAIN:?set DOMAIN in .env}/auth/google/callback
   PUBSUB_AUDIENCE: https://${DOMAIN:?set DOMAIN in .env}/webhook/gmail
   DASHBOARD_URL: https://${DOMAIN:?set DOMAIN in .env}/dashboard
-  API_BASE_URL: http://api:3000
+  DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in .env}
+  DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
 
 x-app: &app
   build: .
@@ -112,27 +113,6 @@ services:
     networks:
       - internal
       - edge
-
-  dashboard:
-    build: ./dashboard
-    image: gmail-webhook-dashboard:latest
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      NODE_ENV: production
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in .env}
-      DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
-      API_BASE_URL: http://api:3000
-    depends_on:
-      api:
-        condition: service_healthy
-    ports:
-      - '127.0.0.1:${DASHBOARD_PORT:-3001}:3001'
-    networks:
-      - internal
-      - edge
-    logging: *logging
 
   # One-shot schema migration: docker compose --profile tools run --rm migrate
   migrate:

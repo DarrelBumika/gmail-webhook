@@ -2,7 +2,7 @@
 
 Receives Gmail push notifications through Google Pub/Sub, fetches each new inbox message, runs it through your prompt on an OpenAI-compatible model, and posts the result to a Discord channel with a bot.
 
-A Next.js dashboard manages mailbox connections, the prompt, delivery monitoring, and the Discord setup.
+A React (Vite) single-page dashboard manages mailbox connections, the prompt, delivery monitoring, and the Discord setup.
 
 **Status:** the v2 pipeline and dashboard are implemented. Milestones and acceptance criteria live in [SPEC.md](SPEC.md); the commands, configuration, and endpoints below describe the running service.
 
@@ -115,7 +115,6 @@ To exercise the webhook locally without Google, set `PUBSUB_VERIFY=false`, then 
 | `DASHBOARD_PASSWORD` | — | 16+ characters; login password |
 | `DASHBOARD_SESSION_SECRET` | — | 32+ bytes; signs the session cookie |
 | `DASHBOARD_URL` | `http://localhost:3001/dashboard` | Where OAuth returns after connecting a mailbox |
-| `API_BASE_URL` | `http://127.0.0.1:3000` | Dashboard's server-side API origin; `http://api:3000` in Docker |
 
 ### Pipeline
 
@@ -188,7 +187,7 @@ Model, temperature, and channel are stored in the dashboard and fall back to `AI
 
 ## Dashboard
 
-The dashboard is a Next.js App Router app in `dashboard/`, served under `/dashboard`.
+The dashboard is a React + Vite single-page app in `dashboard/`. `npm run dev:dashboard` runs Vite on :3001 with a dev proxy to the API; `npm run build` emits `dashboard/dist`, which the Express API serves under `/dashboard` (the production image builds it into the API image).
 
 | Page | What it does |
 | --- | --- |
@@ -198,7 +197,7 @@ The dashboard is a Next.js App Router app in `dashboard/`, served under `/dashbo
 | Activity | Filter by status, inspect body/AI output/reason/error, retry a delivery |
 | Discord | Bot and channel status, send a test message |
 
-Authentication uses `DASHBOARD_PASSWORD` and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production). Login attempts are throttled in memory. The Express API key is only used by the Next.js server; it never reaches the browser. Logging in is the only way to reach dashboard pages.
+Authentication uses `DASHBOARD_PASSWORD` and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production). Login attempts are throttled in memory. The browser holds only that cookie and calls same-origin `/dashboard/api` routes; the API key never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
 
 ## Delivery reliability
 
@@ -224,7 +223,7 @@ Migration `004_ai_discord.sql` marks deliveries left pending by the old bridge a
 
 ## Docker deployment
 
-`docker-compose.prod.yml` runs Postgres, Redis, the API, the worker, and the dashboard. It does not ship a TLS proxy: the API and dashboard bind to loopback (`127.0.0.1:3000` and `127.0.0.1:3001`), and you put an HTTPS reverse proxy in front. Postgres and Redis stay on an internal network.
+`docker-compose.prod.yml` runs Postgres, Redis, the API, and the worker. The dashboard is a build stage in the API image, served by the API under `/dashboard`; only the API publishes a loopback port (`127.0.0.1:3000`). There is no TLS proxy in the stack: you put an HTTPS reverse proxy in front. Postgres and Redis stay on an internal network.
 
 You need a host with Docker Engine + Compose v2, a DNS `A`/`AAAA` record for `DOMAIN`, an HTTPS reverse proxy on that host, and inbound TCP 80/443 to the proxy.
 
@@ -234,10 +233,10 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 
 | Path | Upstream |
 | --- | --- |
-| `/dashboard*` | `http://127.0.0.1:3001` |
-| everything else | `http://127.0.0.1:3000` |
+| `/dashboard*` | `http://127.0.0.1:3000` (API: static SPA and SPA fallback) |
+| everything else | `http://127.0.0.1:3000` (JSON API) |
 
-`DOMAIN` only feeds public URLs (`GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`), so the proxy must serve exactly that hostname over HTTPS. Set `API_PORT` or `DASHBOARD_PORT` in `.env` if the defaults collide with something else on the host.
+`DOMAIN` only feeds public URLs (`GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`), so the proxy must serve exactly that hostname over HTTPS. Set `API_PORT` in `.env` if the default collides with something else on the host.
 
 ### First deploy
 
@@ -275,13 +274,13 @@ curl -i "https://$DOMAIN/mailboxes"                 # 401 without the API key
 curl -fsS "https://$DOMAIN/dashboard/login" >/dev/null
 ```
 
-The proxy routes `/dashboard*` to the dashboard and everything else to the API. The OAuth redirect and Pub/Sub endpoint stay on the API origin.
+The proxy routes `/dashboard*` and everything else to the API, which serves the SPA and its fallback. The OAuth redirect and Pub/Sub endpoint stay on the API origin.
 
 ### Day-to-day
 
 ```bash
 # Logs and status
-docker compose -f docker-compose.prod.yml logs -f api worker dashboard
+docker compose -f docker-compose.prod.yml logs -f api worker
 docker compose -f docker-compose.prod.yml ps
 
 # Deploy new code
@@ -299,11 +298,11 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 
 ### Notes
 
-- Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`, and `API_BASE_URL` from `.env` values; edit `x-app-env`, not per-service copies.
+- Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, and `DASHBOARD_URL` from `.env` values; edit `x-app-env`, not per-service copies.
 - Migrations run as the one-shot `migrate` service under the `tools` profile, not on container start.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
-- If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API and dashboard already join it.
-- Firewall: allow 22, 80, 443 to the proxy. The API and dashboard ports bind to loopback, and Postgres/Redis are never published.
+- If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API already joins it.
+- Firewall: allow 22, 80, 443 to the proxy. The API port binds to loopback, and Postgres/Redis are never published.
 - There is no Railway, Dokploy, or Railpack deployment path. Local and Docker are the only supported targets.
 
 ## Google Cloud and Pub/Sub setup
@@ -326,7 +325,7 @@ Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudf
 
 ## API
 
-Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>`. The dashboard calls these server-side.
+Send the API key as `x-api-key: <key>` or `Authorization: Bearer *** for programmatic access. Dashboard pages authenticate with the session cookie; the API key never reaches the browser.
 
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
@@ -363,7 +362,7 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>`. The das
 | --- | --- |
 | `npm run dev` | API + workers + scheduler with watch mode |
 | `npm run dev:worker` | Worker + scheduler only |
-| `npm run dev:dashboard` | Dashboard dev server |
+| `npm run dev:dashboard` | Vite dashboard dev server on :3001, proxied to the API |
 | `npm run dashboard:install` | Install dashboard dependencies |
 | `npm run dashboard:build` | Build the dashboard |
 | `npm run migrate` | Apply `migrations/*.sql` via `tsx` |
@@ -389,7 +388,7 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>`. The das
 - Discord posts use `allowed_mentions: { parse: [] }`, so AI output cannot ping `@everyone` or roles.
 - A delivery resumes at `failed_stage`; a skip is terminal and never becomes a post.
 - Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnecting a mailbox cascades messages and deliveries.
-- Dashboard pages are protected by the session cookie; the API key stays server-side.
+- Dashboard pages are protected by the session cookie; the API key never reaches the browser.
 
 ## Not implemented
 

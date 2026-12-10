@@ -8,6 +8,8 @@ export const baseEnv: NodeJS.ProcessEnv = {
   API_KEY: 'test-api-key-1234567890',
   TOKEN_ENCRYPTION_KEY: 'a'.repeat(64),
   DEFAULT_OWNER_ID: 'owner-1',
+  DASHBOARD_PASSWORD: 'test-dashboard-password',
+  DASHBOARD_SESSION_SECRET: 'test-session-secret-0123456789',
   GOOGLE_CLIENT_ID: 'client-id',
   GOOGLE_CLIENT_SECRET: 'client-secret',
   GOOGLE_REDIRECT_URI: 'http://localhost:3000/auth/google/callback',

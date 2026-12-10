@@ -2,21 +2,24 @@
   "name": "gmail-webhook-dashboard",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "dev": "next dev -p 3001",
-    "build": "next build",
-    "start": "next start -p 3001",
+    "dev": "vite --port 3001",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 3001",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "next": "^16.5.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.9.5"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
-    "typescript": "^7.0.2"
+    "@vitejs/plugin-react": "^5.1.0",
+    "typescript": "^7.0.2",
+    "vite": "^7.1.14"
   }
 }

@@ -45,6 +45,18 @@ const envSchema = z
       (value) => (value === '' || value === undefined ? undefined : value),
       z.string().url().optional(),
     ),
+    DASHBOARD_PASSWORD: z.preprocess(
+      (value) => (value === '' || value === undefined ? undefined : value),
+      z.string().min(8).optional(),
+    ),
+    DASHBOARD_SESSION_SECRET: z.preprocess(
+      (value) => (value === '' || value === undefined ? undefined : value),
+      z.string().min(16).optional(),
+    ),
+    DASHBOARD_DIST: z.preprocess(
+      (value) => (value === '' || value === undefined ? undefined : value),
+      z.string().optional(),
+    ),
 
     PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
     SYNC_CONCURRENCY: z.coerce.number().int().positive().default(1),
@@ -61,6 +73,13 @@ const envSchema = z
         code: 'custom',
         path: ['PUBSUB_VERIFY'],
         message: 'must be true in production',
+      });
+    }
+    if (value.DASHBOARD_PASSWORD && !value.DASHBOARD_SESSION_SECRET) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DASHBOARD_SESSION_SECRET'],
+        message: 'required when DASHBOARD_PASSWORD is set',
       });
     }
     if (!value.PUBSUB_VERIFY) return;

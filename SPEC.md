@@ -34,7 +34,7 @@ Primary user: a single operator connecting their own Gmail inbox and Discord ser
 | Sender, subject, timestamp, snippet, readable body | Raw MIME forwarding |
 | OpenAI-compatible analysis with a managed prompt | Interactive Discord bot, slash commands, DMs |
 | Discord delivery through a bot token | Per-mailbox Discord channels |
-| Next.js dashboard for prompt, monitoring, mailboxes, Discord | Multi-user accounts or roles |
+| React/Vite dashboard for prompt, monitoring, mailboxes, Discord | Multi-user accounts or roles |
 | Local and Docker deployment | Railway, Dokploy, Railpack, or other PaaS paths |
 
 The deployment is single-owner via `DEFAULT_OWNER_ID`.
@@ -49,7 +49,7 @@ Gmail → Pub/Sub push → Express API → BullMQ sync queue
                                        → Discord stage (bot REST)
                                        → delivery status
 
-Next.js dashboard → server-side fetch → Express API (API key) → Postgres / BullMQ / Discord / AI
+React/Vite dashboard → same-origin Express API (session cookie) → Postgres / BullMQ / Discord / AI
 ```
 
 Components:
@@ -60,7 +60,7 @@ Components:
 | Sync worker | Gmail history/fallback sync, body extraction, message and delivery persistence |
 | Delivery worker | AI analysis, skip decision, Discord post, retries, sweep |
 | Scheduler | Watch renewal, fallback sync, pending-delivery sweep |
-| Next.js dashboard | Session login, prompt editing, monitoring, mailbox and Discord management |
+| React/Vite dashboard | Session login, prompt editing, monitoring, mailbox and Discord management |
 | Postgres | Mailboxes, messages, deliveries, settings |
 | Redis/BullMQ | Durable jobs and concurrency control |
 
@@ -79,7 +79,7 @@ Components:
 | `src/services/mailboxes.ts`, `src/services/watch.ts` | Mailbox lifecycle and watch renewal |
 | `src/queues.ts` | Queue names, job options, stable sync job id, cron registration |
 | `src/security/` | OAuth state, API key, Pub/Sub OIDC verification |
-| `dashboard/` | Next.js App Router app, basePath `/dashboard` |
+| `dashboard/` | React + Vite single-page app, built to `dist/` and served by the API under `/dashboard` |
 | `migrations/004_ai_discord.sql` | AI/Discord columns, settings table, statuses, legacy guard |
 | `tests/` | Hermetic Vitest suite |
 
@@ -179,7 +179,7 @@ Authentication:
 - Password from `DASHBOARD_PASSWORD`, compared with `timingSafeEqual`.
 - Signed httpOnly cookie, HMAC-SHA256 with `DASHBOARD_SESSION_SECRET`, 7-day expiry, `SameSite=Lax`, `Secure` when `NODE_ENV=production`.
 - Login throttled in memory (single instance).
-- No API key in the browser. Next.js server components and actions call the Express API with `API_BASE_URL` and `API_KEY`.
+- No API key in the browser. The SPA calls same-origin `/dashboard/api` routes with the signed session cookie; the API key is for programmatic clients only.
 
 Pages:
 
@@ -192,7 +192,7 @@ Pages:
 | Activity | Filter by status, paginate, detail with body, AI output, reason, errors; retry |
 | Discord | Token configured, channel reachable, enabled toggle, test message |
 
-OAuth connect flow: the dashboard calls the API's `/auth/google` server-side and relays the redirect; the API callback redirects to `DASHBOARD_URL`.
+OAuth connect flow: the dashboard links to the API's `/auth/google`; the browser follows the Google redirect, and the API callback redirects to `DASHBOARD_URL`.
 
 ## 11. Functional requirements
 
@@ -208,7 +208,7 @@ OAuth connect flow: the dashboard calls the API's `/auth/google` server-side and
 | FR8 | Skip non-notifications | Must | `notify: false` produces `skipped` and no Discord call |
 | FR9 | Post to Discord | Must | Bot token REST post, mentions disabled, long content chunked, message ID stored |
 | FR10 | Retry and resume | Must | 5 attempts with exponential backoff; retry resumes at the failed stage; permanent errors fail immediately |
-| FR11 | Dashboard auth | Must | Unauthenticated requests redirect to login; session expires after 7 days |
+| FR11 | Dashboard auth | Must | Unauthenticated access shows the login page; session expires after 7 days |
 | FR12 | Manage the prompt | Must | Save and validate both prompt parts, model, temperature, channel; dry run without posting |
 | FR13 | Monitor deliveries | Must | Paginated list and detail, status filter, manual retry, mailbox resync |
 | FR14 | Manage Discord | Must | Status check, channel change, enable toggle, test message |
@@ -256,7 +256,7 @@ AI: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`.
 
 Discord: `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_TIMEOUT_MS`, `DISCORD_MAX_CHUNKS`.
 
-Dashboard: `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET`, `DASHBOARD_URL`, `API_BASE_URL`.
+Dashboard: `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET`, `DASHBOARD_URL`.
 
 Pipeline: `SYNC_CONCURRENCY`, `DELIVERY_CONCURRENCY`, `MESSAGE_BODY_MAX_CHARS`, `WATCH_RENEW_CRON`, `FALLBACK_SYNC_CRON`, `DELIVERY_SWEEP_CRON`.
 
@@ -267,14 +267,14 @@ Defaults and descriptions are in [README.md](README.md#configuration).
 Only two targets are supported:
 
 1. **Local:** Postgres and Redis from `docker-compose.yml`, backend via `npm run dev`, dashboard via `npm run dev:dashboard`.
-2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, worker, and dashboard. The API and dashboard publish loopback ports for an external HTTPS reverse proxy; the stack does not terminate TLS itself. Migrations run as a one-shot `tools` profile service.
+2. **Docker:** `docker-compose.prod.yml` runs Postgres, Redis, API, and worker. The dashboard is built into the API image and served under `/dashboard`; the API publishes the single loopback port for an external HTTPS reverse proxy. The stack does not terminate TLS itself. Migrations run as a one-shot `tools` profile service.
 
 `railpack.json` and `docker-compose.dokploy.yml` are deleted, along with the `start:deploy` script. Railway and Dokploy configuration and instructions are removed; the README states that local and Docker are the only supported targets.
 
 Reverse proxy routing on `DOMAIN`:
 
-- `/dashboard*` → `127.0.0.1:3001` (dashboard)
-- everything else → `127.0.0.1:3000` (API)
+- `/dashboard*` → `127.0.0.1:3000` (API: static SPA, SPA fallback)
+- everything else → `127.0.0.1:3000` (JSON API)
 
 ## 16. Migration notes
 
@@ -295,7 +295,7 @@ Existing `delivered` and `failed` rows stay as history. No backfill of AI or Dis
 | M1 Schema and config | Migration 004, settings service, env validation, legacy guard | `npm run migrate` works on an existing database; config tests pass | Done |
 | M2 Pipeline | AI client, Discord client, delivery state machine, worker wiring, Hermes removal | New mail reaches Discord in a hermetic pipeline test | Done |
 | M3 API surface | Monitoring, settings, AI dry-run, Discord status/test, resync, OAuth redirect | Endpoint tests pass; dashboard can be built against the API | Done |
-| M4 Dashboard | Next.js app, login, overview, mailboxes, prompt, activity, Discord pages | `npm run check:dashboard` passes; pages work against the API | Done |
+| M4 Dashboard | React + Vite SPA, login, overview, mailboxes, prompt, activity, Discord pages | `npm run check:dashboard` passes; pages work against the API | Done |
 | M5 Deployment | Compose, reverse proxy routing, Dockerfiles, env examples, delete Railway/Dokploy/Railpack | `docker compose config` is valid; stack boots on a clean host | Done |
 | M6 Quality | Tests, comment sweep, README/SPEC/AGENTS alignment | `npm run check` and `npm run check:dashboard` are green | Done |
 
@@ -311,8 +311,8 @@ Existing `delivered` and `failed` rows stay as history. No backfill of AI or Dis
 | Refresh tokens expire in Google Testing status | Reconnect from the dashboard |
 | Dashboard password brute force | Strong password requirement, timing-safe compare, in-memory throttle |
 | Legacy pending deliveries posted after switch | Migration marks them failed |
-| Dashboard and API share a domain | Reverse proxy path routing with Next `basePath`; single cookie scope |
-| Next.js build and image size | Standalone output, separate image, isolated dependencies |
+| Dashboard and API share a domain | Reverse proxy path routing to the API; single cookie scope |
+| React build and image size | Vite production build bundled into the API image; no separate dashboard image |
 
 ## 19. Out of scope and open questions
 

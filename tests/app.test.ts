@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createApp } from '../src/app';
 import { TokenCipher, deriveStateKey } from '../src/crypto';
 import type { Db } from '../src/db';
@@ -290,6 +293,90 @@ describe('app', () => {
       .expect(200);
   });
 
+  it('accepts a dashboard session cookie after login', async () => {
+    const { app } = build({});
+    const login = await request(app)
+      .post('/dashboard/api/login')
+      .send({ password: config.DASHBOARD_PASSWORD })
+      .expect(200);
+
+    const setCookie = login.headers['set-cookie'] as unknown as string[];
+    expect(setCookie?.[0]).toContain('gmail_dashboard_session=');
+    const cookie = String(setCookie[0]).split(';')[0] ?? '';
+
+    await request(app).get('/mailboxes').set('cookie', cookie).expect(200);
+
+    const session = await request(app)
+      .get('/dashboard/api/session')
+      .set('cookie', cookie)
+      .expect(200);
+    expect(session.body.authenticated).toBe(true);
+  });
+
+  it('rejects a wrong dashboard password', async () => {
+    const { app } = build({});
+    await request(app)
+      .post('/dashboard/api/login')
+      .send({ password: 'not-the-password' })
+      .expect(401);
+  });
+
+  it('reports a dashboard login that is not configured', async () => {
+    const { app } = build({
+      config: testConfig({
+        DASHBOARD_PASSWORD: '',
+        DASHBOARD_SESSION_SECRET: '',
+      }),
+    });
+
+    await request(app)
+      .post('/dashboard/api/login')
+      .send({ password: 'anything-goes' })
+      .expect(503);
+    await request(app).get('/mailboxes').expect(401);
+  });
+
+  it('clears the dashboard session on logout', async () => {
+    const { app } = build({});
+    const logout = await request(app)
+      .post('/dashboard/api/logout')
+      .expect(204);
+
+    const setCookie = logout.headers['set-cookie'] as unknown as string[];
+    expect(setCookie?.[0]).toContain('gmail_dashboard_session=');
+  });
+
+  it('reports an unauthenticated dashboard session', async () => {
+    const { app } = build({});
+    const response = await request(app)
+      .get('/dashboard/api/session')
+      .expect(200);
+    expect(response.body.authenticated).toBe(false);
+  });
+
+  it('serves the built dashboard with a client-route fallback', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'dashboard-dist-'));
+    writeFileSync(
+      path.join(dir, 'index.html'),
+      '<!doctype html><title>dashboard-shell</title>',
+    );
+
+    try {
+      const { app } = build({
+        config: testConfig({
+          DASHBOARD_DIST: path.relative(process.cwd(), dir),
+        }),
+      });
+      await request(app).get('/dashboard/').expect(200).expect(/dashboard-shell/);
+      await request(app)
+        .get('/dashboard/activity')
+        .expect(200)
+        .expect(/dashboard-shell/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('lists mailbox metadata without the token', async () => {
     const { app } = build({});
     const response = await request(app)
@@ -403,10 +490,10 @@ describe('app', () => {
     const response = await request(app)
       .get('/auth/google/callback')
       .query({ code: 'auth-code', state })
-      .expect(200);
+      .expect(302);
 
-    expect(response.body.mailbox.email).toBe('user@example.com');
-    expect(response.body.mailbox.encrypted_refresh_token).toBeUndefined();
+    expect(response.headers.location).toContain('/dashboard');
+    expect(response.headers.location).toContain('connected=');
     expect(syncAdd).toHaveBeenCalledWith(
       'sync-mailbox',
       { mailboxId: MAILBOX_ID, reason: 'manual' },
@@ -442,10 +529,12 @@ describe('app', () => {
 
   it('rejects a forged OAuth state before exchanging the code', async () => {
     const { app, gmail } = build({});
-    await request(app)
+    const response = await request(app)
       .get('/auth/google/callback')
       .query({ code: 'auth-code', state: 'forged' })
-      .expect(400);
+      .expect(302);
+
+    expect(response.headers.location).toContain('error=invalid_state');
     expect(gmail.exchangeCode).not.toHaveBeenCalled();
   });
 

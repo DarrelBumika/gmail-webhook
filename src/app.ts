@@ -1,10 +1,15 @@
 import express, {
   type ErrorRequestHandler,
   type Express,
+  type Request,
+  type RequestHandler,
   type Response,
 } from 'express';
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import type { TokenCipher } from './crypto';
 import type { Config } from './config';
@@ -14,8 +19,20 @@ import type { DiscordClient } from './services/discord';
 import type { GmailGateway } from './gmail/client';
 import type { Logger } from './logger';
 import { enqueueSync, type Queues } from './queues';
-import { requireApiKey } from './security/apiKey';
+import { requireAuth } from './security/auth';
 import { createOAuthState, verifyOAuthState } from './security/state';
+import {
+  createSessionToken,
+  readCookie,
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
+  verifySessionToken,
+} from './security/session';
+import {
+  clearFailures,
+  isThrottled,
+  recordFailure,
+} from './security/throttle';
 import type { PubSubVerifier } from './security/pubsub';
 import { retryDelivery } from './services/deliveries';
 import {
@@ -87,7 +104,7 @@ const aiTestBody = z.object({
 
 export function createApp(deps: AppDeps): Express {
   const app = express();
-  const apiKey = requireApiKey(deps.config.API_KEY);
+  const auth = requireAuth(deps.config);
   const ownerId = deps.config.DEFAULT_OWNER_ID;
 
   app.disable('x-powered-by');
@@ -105,16 +122,15 @@ export function createApp(deps: AppDeps): Express {
   );
 
   const oauthResult = (
+    req: Request,
     res: Response,
     status: number,
     body: Record<string, unknown>,
   ): void => {
-    if (!deps.config.DASHBOARD_URL) {
-      res.status(status).json(body);
-      return;
-    }
-
-    const url = new URL(deps.config.DASHBOARD_URL);
+    const dashboardUrl =
+      deps.config.DASHBOARD_URL ??
+      `${req.protocol}://${req.get('host') ?? 'localhost'}/dashboard`;
+    const url = new URL(dashboardUrl);
     if (status >= 400) {
       url.searchParams.set('error', String(body.error ?? 'oauth_failed'));
     } else {
@@ -134,7 +150,7 @@ export function createApp(deps: AppDeps): Express {
     }
   });
 
-  app.get('/auth/google', apiKey, (_req, res) => {
+  app.get('/auth/google', auth, (_req, res) => {
     const state = createOAuthState(deps.stateKey, ownerId);
     res.redirect(deps.gmail.createAuthUrl(state));
   });
@@ -142,11 +158,11 @@ export function createApp(deps: AppDeps): Express {
   app.get('/auth/google/callback', async (req, res) => {
     const query = req.query as Record<string, string | undefined>;
     if (query.error) {
-      oauthResult(res, 400, { error: 'oauth_denied', detail: query.error });
+      oauthResult(req, res, 400, { error: 'oauth_denied', detail: query.error });
       return;
     }
     if (!query.code || !query.state) {
-      oauthResult(res, 400, { error: 'missing_code_or_state' });
+      oauthResult(req, res, 400, { error: 'missing_code_or_state' });
       return;
     }
 
@@ -154,7 +170,7 @@ export function createApp(deps: AppDeps): Express {
     try {
       stateOwner = verifyOAuthState(deps.stateKey, query.state).ownerId;
     } catch {
-      oauthResult(res, 400, { error: 'invalid_state' });
+      oauthResult(req, res, 400, { error: 'invalid_state' });
       return;
     }
 
@@ -163,7 +179,7 @@ export function createApp(deps: AppDeps): Express {
       tokens = await deps.gmail.exchangeCode(query.code);
     } catch (error) {
       deps.logger.warn({ err: error }, 'OAuth code exchange failed');
-      oauthResult(res, 400, { error: 'oauth_exchange_failed' });
+      oauthResult(req, res, 400, { error: 'oauth_exchange_failed' });
       return;
     }
 
@@ -182,8 +198,108 @@ export function createApp(deps: AppDeps): Express {
     });
 
     await enqueueSync(deps.queues, mailbox.id, 'manual');
-    oauthResult(res, 200, { mailbox: toPublicMailbox(mailbox) });
+    oauthResult(req, res, 200, { mailbox: toPublicMailbox(mailbox) });
   });
+
+  const dashboardPassword = deps.config.DASHBOARD_PASSWORD;
+  const sessionSecret = deps.config.DASHBOARD_SESSION_SECRET;
+
+  const passwordMatches = (input: string, expected: string): boolean => {
+    const digest = (value: string) =>
+      createHash('sha256').update(value).digest();
+    return timingSafeEqual(digest(input), digest(expected));
+  };
+
+  app.post('/dashboard/api/login', (req, res) => {
+    if (!dashboardPassword || !sessionSecret) {
+      res.status(503).json({ error: 'not_configured' });
+      return;
+    }
+
+    const ip = req.ip ?? 'unknown';
+    if (isThrottled(ip)) {
+      res.status(429).json({ error: 'throttled' });
+      return;
+    }
+
+    const body = req.body as { password?: unknown } | undefined;
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (!passwordMatches(password, dashboardPassword)) {
+      recordFailure(ip);
+      res.status(401).json({ error: 'invalid_password' });
+      return;
+    }
+
+    clearFailures(ip);
+    res.cookie(
+      SESSION_COOKIE_NAME,
+      createSessionToken(sessionSecret, SESSION_MAX_AGE_SECONDS),
+      {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: deps.config.NODE_ENV === 'production',
+        path: '/',
+        maxAge: SESSION_MAX_AGE_SECONDS * 1000,
+      },
+    );
+    res.json({ ok: true });
+  });
+
+  app.get('/dashboard/api/session', (req, res) => {
+    res.json({
+      authenticated: Boolean(
+        sessionSecret &&
+          verifySessionToken(
+            sessionSecret,
+            readCookie(req.header('cookie'), SESSION_COOKIE_NAME),
+          ),
+      ),
+    });
+  });
+
+  app.post('/dashboard/api/logout', (_req, res) => {
+    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    res.status(204).end();
+  });
+
+  app.use('/dashboard/api', (_req, res) => {
+    res.status(404).json({ error: 'not_found' });
+  });
+
+  // The dashboard is a static Vite build. DASHBOARD_DIST points at it in the
+  // Docker image; a local `npm run dashboard:build` writes to dashboard/dist.
+  const dashboardDist = path.resolve(
+    deps.config.DASHBOARD_DIST ?? path.join(process.cwd(), 'dashboard', 'dist'),
+  );
+  const dashboardIndex = path.join(dashboardDist, 'index.html');
+
+  if (existsSync(dashboardIndex)) {
+    app.use(
+      '/dashboard',
+      express.static(dashboardDist, {
+        index: 'index.html',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('cache-control', 'no-store');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader(
+              'cache-control',
+              'public, max-age=31536000, immutable',
+            );
+          }
+        },
+      }),
+    );
+
+    app.use('/dashboard', (req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      res.sendFile(dashboardIndex);
+    });
+  }
 
   app.post('/webhook/gmail', async (req, res) => {
     const verified = await deps.pubsubVerifier.verify(
@@ -238,11 +354,11 @@ export function createApp(deps: AppDeps): Express {
     }
   });
 
-  app.get('/mailboxes', apiKey, async (_req, res) => {
+  app.get('/mailboxes', auth, async (_req, res) => {
     res.json({ mailboxes: await listMailboxes(deps.db, ownerId) });
   });
 
-  app.post('/mailboxes/:id/resync', apiKey, async (req, res) => {
+  app.post('/mailboxes/:id/resync', auth, async (req, res) => {
     const parsedId = idParam.safeParse(req.params);
     if (!parsedId.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -259,7 +375,7 @@ export function createApp(deps: AppDeps): Express {
     res.status(202).json({ status: 'queued' });
   });
 
-  app.delete('/mailboxes/:id', apiKey, async (req, res) => {
+  app.delete('/mailboxes/:id', auth, async (req, res) => {
     const parsedId = idParam.safeParse(req.params);
     if (!parsedId.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -297,7 +413,7 @@ export function createApp(deps: AppDeps): Express {
     res.status(204).end();
   });
 
-  app.get('/stats', apiKey, async (_req, res) => {
+  app.get('/stats', auth, async (_req, res) => {
     const [stats, deliveryJobs, syncJobs] = await Promise.all([
       getStats(deps.db),
       deps.queues.delivery.getJobCounts('waiting', 'active', 'delayed', 'failed'),
@@ -310,7 +426,7 @@ export function createApp(deps: AppDeps): Express {
     });
   });
 
-  app.get('/messages', apiKey, async (req, res) => {
+  app.get('/messages', auth, async (req, res) => {
     const parsed = paginationQuery.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -319,7 +435,7 @@ export function createApp(deps: AppDeps): Express {
     res.json(await listMessages(deps.db, parsed.data));
   });
 
-  app.get('/deliveries', apiKey, async (req, res) => {
+  app.get('/deliveries', auth, async (req, res) => {
     const parsed = deliveryQuery.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -328,7 +444,7 @@ export function createApp(deps: AppDeps): Express {
     res.json(await listDeliveries(deps.db, parsed.data));
   });
 
-  app.get('/deliveries/:id', apiKey, async (req, res) => {
+  app.get('/deliveries/:id', auth, async (req, res) => {
     const parsedId = idParam.safeParse(req.params);
     if (!parsedId.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -343,7 +459,7 @@ export function createApp(deps: AppDeps): Express {
     res.json({ delivery });
   });
 
-  app.post('/deliveries/:id/retry', apiKey, async (req, res) => {
+  app.post('/deliveries/:id/retry', auth, async (req, res) => {
     const parsedId = idParam.safeParse(req.params);
     if (!parsedId.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -364,11 +480,11 @@ export function createApp(deps: AppDeps): Express {
     res.status(202).json({ status: 'pending' });
   });
 
-  app.get('/settings', apiKey, async (_req, res) => {
+  app.get('/settings', auth, async (_req, res) => {
     res.json({ settings: await readSettings(deps.db, deps.config) });
   });
 
-  app.put('/settings', apiKey, async (req, res) => {
+  app.put('/settings', auth, async (req, res) => {
     const parsed = settingsBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_request', issues: parsed.error.issues });
@@ -379,7 +495,7 @@ export function createApp(deps: AppDeps): Express {
     res.json({ settings });
   });
 
-  app.post('/ai/test', apiKey, async (req, res) => {
+  app.post('/ai/test', auth, async (req, res) => {
     const parsed = aiTestBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_request' });
@@ -412,7 +528,7 @@ export function createApp(deps: AppDeps): Express {
     }
   });
 
-  app.get('/discord/status', apiKey, async (_req, res) => {
+  app.get('/discord/status', auth, async (_req, res) => {
     const settings = await readSettings(deps.db, deps.config);
     try {
       const [bot, channel] = await Promise.all([
@@ -435,7 +551,7 @@ export function createApp(deps: AppDeps): Express {
     }
   });
 
-  app.post('/discord/test', apiKey, async (_req, res) => {
+  app.post('/discord/test', auth, async (_req, res) => {
     const settings = await readSettings(deps.db, deps.config);
     try {
       const messageId = await deps.discord.post(

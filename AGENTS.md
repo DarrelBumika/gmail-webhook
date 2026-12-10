@@ -2,7 +2,7 @@
 
 ## Repo state
 
-- Target: bridges Gmail Pub/Sub notifications to an OpenAI-compatible model and posts the result to Discord through a bot. TypeScript, Express, Postgres, Redis, BullMQ, and a Next.js dashboard.
+- Target: bridges Gmail Pub/Sub notifications to an OpenAI-compatible model and posts the result to Discord through a bot. TypeScript, Express, Postgres, Redis, BullMQ, and a React/Vite dashboard.
 - The v2 pipeline is implemented and is the only delivery path. `SPEC.md` remains authoritative for the design; keep `README.md` and `AGENTS.md` aligned with it when behavior changes.
 - Runtime needs Postgres and Redis. `npm test` is hermetic (fakes, no services).
 - There is no linter or formatter. Backend gate: `npm run check`. Dashboard gate: `npm run check:dashboard`. Both: `npm run check:all`.
@@ -15,7 +15,7 @@ npm run dashboard:install   # dashboard has its own package and node_modules
 npm run migrate             # required before first run and after new migrations
 npm run dev                 # API + workers + scheduler
 npm run dev:worker          # worker + scheduler only
-npm run dev:dashboard       # Next.js dashboard on :3001
+npm run dev:dashboard       # Vite dashboard on :3001 (proxied to the API)
 npm run check               # backend typecheck + tests; use before handing off
 npm run check:dashboard     # dashboard typecheck
 npm run check:all           # both gates
@@ -23,7 +23,7 @@ npx vitest run tests/app.test.ts          # one file
 npx vitest run -t "retries a delivery"    # one test by name
 npm run build               # emits CJS to dist/ (TypeScript 7, moduleResolution nodenext)
 npm run migrate:prod        # compiled migration runner for the Docker image
-npm run dashboard:build     # Next.js standalone build
+npm run dashboard:build     # Vite SPA build into dashboard/dist
 docker compose -f docker-compose.prod.yml --profile tools run --rm migrate  # Docker schema
 docker compose -f docker-compose.prod.yml up -d --build                     # Docker stack
 ```
@@ -47,9 +47,9 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/security/` — OAuth state, API key, Pub/Sub OIDC verification.
 - `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
-- `dashboard/` — Next.js App Router app on port 3001, basePath `/dashboard`, server-side access to the Express API, `proxy`-free auth via route-group layout and route handlers.
+- `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production.
 - `docker-compose.yml` — local Postgres and Redis.
-- `docker-compose.prod.yml`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker, dashboard. The API and dashboard publish loopback ports for an external HTTPS reverse proxy; `/dashboard*` must route to the dashboard and everything else to the API. The `migrate` service runs under the `tools` profile.
+- `docker-compose.prod.yml`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker. The dashboard is a build stage in the API image; only the API publishes a loopback port for an external HTTPS reverse proxy, and `/dashboard*` routes to it. The `migrate` service runs under the `tools` profile.
 - `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail + mocked fetch for AI/Discord); keep it service-free.
 
 Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and `start:deploy`. Do not reintroduce a PaaS deployment path.
@@ -67,10 +67,11 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Retries are 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour. Network errors, timeouts, 429, 5xx, and invalid AI JSON are retryable. 400/401/403/404/413/422 are permanent and fail immediately.
 - Delivery status is `pending`, `delivered`, `failed`, or `skipped`. A retry resumes at `failed_stage`; a skip is terminal and never becomes a post.
 - `settings` is a single row. `settings.enabled` pauses delivery while sync keeps storing mail. Model and channel fall back to `AI_MODEL` and `DISCORD_CHANNEL_ID`.
-- AI and Discord secrets stay in the environment. The dashboard uses the API key server-side only; the browser gets a signed session cookie. Never send the API key or bot token to the client.
+- AI and Discord secrets stay in the environment. The dashboard is a static SPA that calls same-origin `/dashboard/api` with a signed httpOnly session cookie; the API key is never sent to the browser, and neither are AI or Discord secrets.
+- The dashboard SPA is served by the API when `DASHBOARD_DIST` (or `dashboard/dist`) contains `index.html`; unknown `/dashboard` GET/HEAD paths fall back to `index.html`, and `/dashboard/api/*` returns JSON 404.
 - Migration `004` marks deliveries left pending by the old bridge as `failed` with `last_error = 'legacy hermes delivery'`, so old mail is never posted to Discord.
 - The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message. Attachments are never fetched.
-- Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`, and `API_BASE_URL` from `.env` values; edit `x-app-env`, not per-service copies. Migrations run as the one-shot `migrate` service.
+- Prod compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, and `DASHBOARD_URL` from `.env` values; edit `x-app-env`, not per-service copies. Migrations run as the one-shot `migrate` service.
 - Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
 - Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages and deliveries.
 

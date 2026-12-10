@@ -57,6 +57,28 @@ describe('loadConfig', () => {
     ).toThrow(/DISCORD_MAX_CHUNKS/);
   });
 
+  it('requires a session secret whenever the password is set', () => {
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_SESSION_SECRET: '' }),
+    ).toThrow(/DASHBOARD_SESSION_SECRET/);
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_SESSION_SECRET: 'short' }),
+    ).toThrow(/DASHBOARD_SESSION_SECRET/);
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_PASSWORD: 'short' }),
+    ).toThrow(/DASHBOARD_PASSWORD/);
+  });
+
+  it('leaves the dashboard login disabled when the credentials are unset', () => {
+    const config = loadConfig({
+      ...baseEnv,
+      DASHBOARD_PASSWORD: '',
+      DASHBOARD_SESSION_SECRET: '',
+    });
+    expect(config.DASHBOARD_PASSWORD).toBeUndefined();
+    expect(config.DASHBOARD_SESSION_SECRET).toBeUndefined();
+  });
+
   it('accepts a dashboard URL and treats an empty value as unset', () => {
     const config = loadConfig({
       ...baseEnv,
