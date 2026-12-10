@@ -258,7 +258,7 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 | `/dashboard*` | `http://127.0.0.1:3000` (API: static SPA and SPA fallback) |
 | everything else | `http://127.0.0.1:3000` (JSON API) |
 
-`DOMAIN` only feeds public URLs (`GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`), so the proxy must serve exactly that hostname over HTTPS. Set `API_PORT` in `.env` if the default collides with something else on the host.
+`PUBLIC_BASE_URL` (set in `.env` or in the dashboard Settings page) is the primary source for the OAuth redirect URI, the Pub/Sub push endpoint/audience and the dashboard URL; `GOOGLE_REDIRECT_URI` or `DASHBOARD_URL` can still supply the origin when it is unset. The proxy must serve exactly that hostname over HTTPS. Set `API_PORT` in `.env` if the default collides with something else on the host.
 
 ### Releases and registry
 
@@ -358,7 +358,7 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 
 ### Notes
 
-- Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, and `DASHBOARD_URL` from `.env` values; edit `x-app-env`, not per-service copies.
+- Compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from `PUBLIC_BASE_URL` (environment or dashboard), falling back to the Google redirect URI or `DASHBOARD_URL`. Edit `x-app-env`, not per-service copies.
 - Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. Pin `IMAGE_TAG` to a release tag or commit sha.
 - Migrations run automatically as the one-shot `migrate` service before api/worker on every `up -d`; it is idempotent and exits 0 when there is nothing to apply. If it fails, api and worker do not start, so check `docker compose -f docker-compose.prod.yml logs migrate`. To run them by hand (debugging), use `docker compose -f docker-compose.prod.yml run --rm migrate`.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.

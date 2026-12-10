@@ -29,6 +29,28 @@ describe('loadConfig', () => {
     ).toThrow(/PUBSUB_VERIFY/);
   });
 
+  it('does not require OAuth or Pub/Sub values in production', () => {
+    // Runtime values can come from Postgres; loadConfig must not require them or
+    // the process exits before the dashboard can report what is missing.
+    const config = loadConfig({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      PUBSUB_VERIFY: 'true',
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      GOOGLE_REDIRECT_URI: undefined,
+      PUBSUB_TOPIC: undefined,
+      PUBSUB_AUDIENCE: undefined,
+      PUBSUB_SERVICE_ACCOUNT: undefined,
+    });
+    expect(config.GOOGLE_CLIENT_ID).toBeUndefined();
+    expect(config.GOOGLE_CLIENT_SECRET).toBeUndefined();
+    expect(config.GOOGLE_REDIRECT_URI).toBeUndefined();
+    expect(config.PUBSUB_TOPIC).toBeUndefined();
+    expect(config.PUBSUB_AUDIENCE).toBeUndefined();
+    expect(config.PUBSUB_SERVICE_ACCOUNT).toBeUndefined();
+  });
+
   it('requires an HTTPS OAuth redirect URI in production', () => {
     expect(() =>
       loadConfig({
