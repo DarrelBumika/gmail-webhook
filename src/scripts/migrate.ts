@@ -4,7 +4,7 @@ import 'dotenv/config';
 import { Pool } from 'pg';
 
 // Arbitrary application-wide lock id. Serializes concurrent migration runners
-// (e.g. several Railpack/Railway replicas booting at once).
+// (e.g. several API processes booting at once).
 const MIGRATION_LOCK_ID = 728_191_337;
 
 async function main(): Promise<void> {

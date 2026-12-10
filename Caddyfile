@@ -1,6 +1,13 @@
-# Caddy terminates TLS for the public API. The domain comes from .env.
+# Caddy terminates TLS for the public API and the dashboard.
 # Google Pub/Sub push and the OAuth redirect both need this HTTPS endpoint.
 {$DOMAIN} {
 	encode zstd gzip
-	reverse_proxy api:3000
+
+	handle /dashboard* {
+		reverse_proxy dashboard:3001
+	}
+
+	handle {
+		reverse_proxy api:3000
+	}
 }

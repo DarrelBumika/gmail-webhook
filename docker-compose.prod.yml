@@ -14,6 +14,8 @@ x-app-env: &app-env
   REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
   GOOGLE_REDIRECT_URI: https://${DOMAIN:?set DOMAIN in .env}/auth/google/callback
   PUBSUB_AUDIENCE: https://${DOMAIN:?set DOMAIN in .env}/webhook/gmail
+  DASHBOARD_URL: https://${DOMAIN:?set DOMAIN in .env}/dashboard
+  API_BASE_URL: http://api:3000
 
 x-app: &app
   build: .
@@ -103,14 +105,29 @@ services:
     environment:
       <<: *app-env
       PROCESS_ROLE: worker
-    # Linux: resolve host.docker.internal to the Docker host. Docker Desktop
-    # already provides this name. Hermes must listen on a non-loopback address.
-    extra_hosts:
-      - 'host.docker.internal:host-gateway'
-    # Gmail API calls and outbound webhooks need internet egress.
+    # Gmail API calls and outbound AI/Discord requests need internet egress.
     networks:
       - internal
       - edge
+
+  dashboard:
+    build: ./dashboard
+    image: gmail-webhook-dashboard:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in .env}
+      DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
+      API_BASE_URL: http://api:3000
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - internal
+      - edge
+    logging: *logging
 
   # One-shot schema migration: docker compose --profile tools run --rm migrate
   migrate:
@@ -138,6 +155,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      dashboard:
+        condition: service_started
     networks:
       - edge
     logging: *logging
