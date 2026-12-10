@@ -1,5 +1,6 @@
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
+import { RetryableError } from './errors';
 
 export type SyncReason = 'push' | 'fallback' | 'manual';
 
@@ -72,15 +73,28 @@ export async function enqueueDelivery(
     'deliver',
     { deliveryId },
     {
-      // Delivery ids are intentionally unique per trigger so a manual retry is
-      // not swallowed by a recently failed job with the same id.
-      jobId: `delivery-${deliveryId}-${Date.now()}`,
+      // One queued/active job per delivery. The sweep and manual retries can
+      // call this repeatedly without double-posting.
+      jobId: `delivery-${deliveryId}`,
       attempts: 5,
-      backoff: { type: 'exponential', delay: 30_000 },
-      removeOnComplete: 1000,
-      removeOnFail: 5000,
+      backoff: { type: 'custom', delay: 30_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
     },
   );
+}
+
+export function deliveryBackoff(
+  attemptsMade: number,
+  type?: string,
+  error?: Error,
+): number {
+  const retryAfterMs =
+    error instanceof RetryableError ? error.retryAfterMs : undefined;
+  if (type === 'custom' && retryAfterMs && retryAfterMs > 0) {
+    return Math.min(retryAfterMs, 60 * 60 * 1000);
+  }
+  return Math.min(30_000 * 2 ** Math.max(0, attemptsMade - 1), 60 * 60 * 1000);
 }
 
 export async function registerSchedules(

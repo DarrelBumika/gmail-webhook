@@ -2,26 +2,6 @@ import { z } from 'zod';
 
 const booleanString = z.enum(['true', 'false']);
 
-const LOCAL_OR_DOCKER_HOSTS = new Set([
-  'host.docker.internal',
-  'host.containers.internal',
-]);
-
-export function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return ['127.0.0.1', 'localhost', '::1'].includes(host);
-}
-
-function isLocalOrPrivateHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (isLoopbackHost(host) || LOCAL_OR_DOCKER_HOSTS.has(host)) return true;
-
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!ipv4) return false;
-  const [a, b] = ipv4.slice(1).map(Number);
-  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-}
-
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -49,22 +29,26 @@ const envSchema = z
     PUBSUB_AUDIENCE: z.string().url().optional(),
     PUBSUB_SERVICE_ACCOUNT: z.string().email().optional(),
 
-    HERMES_WEBHOOK_URL: z
+    AI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+    AI_API_KEY: z.string().min(1),
+    AI_MODEL: z.string().min(1),
+    AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+
+    DISCORD_BOT_TOKEN: z.string().min(1),
+    DISCORD_CHANNEL_ID: z
       .string()
-      .url()
-      .default('http://127.0.0.1:8644/webhooks/gmail-new-email'),
-    HERMES_WEBHOOK_SECRET: z
-      .string()
-      .min(16)
-      .or(z.literal(''))
-      .optional()
-      .transform((value) => (value === '' ? undefined : value)),
-    HERMES_DELIVERY_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+      .regex(/^\d{5,32}$/, 'must be a Discord channel id'),
+    DISCORD_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+    DISCORD_MAX_CHUNKS: z.coerce.number().int().min(1).max(10).default(3),
+
+    DASHBOARD_URL: z.preprocess(
+      (value) => (value === '' || value === undefined ? undefined : value),
+      z.string().url().optional(),
+    ),
 
     PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
     SYNC_CONCURRENCY: z.coerce.number().int().positive().default(1),
     DELIVERY_CONCURRENCY: z.coerce.number().int().positive().default(5),
-    // Cap applied when the body is extracted, so stored rows stay bounded.
     MESSAGE_BODY_MAX_CHARS: z.coerce.number().int().positive().default(20_000),
 
     WATCH_RENEW_CRON: z.string().min(1).default('0 3 * * *'),
@@ -79,27 +63,8 @@ const envSchema = z
         message: 'must be true in production',
       });
     }
-    try {
-      const hermesUrl = new URL(value.HERMES_WEBHOOK_URL);
-      if (
-        hermesUrl.protocol === 'http:' &&
-        !isLocalOrPrivateHost(hermesUrl.hostname)
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['HERMES_WEBHOOK_URL'],
-          message:
-            'must use HTTPS unless it points to loopback, a private network, or a Docker host alias',
-        });
-      }
-    } catch {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['HERMES_WEBHOOK_URL'],
-        message: 'must be a valid URL',
-      });
-    }
     if (!value.PUBSUB_VERIFY) return;
+
     if (!value.PUBSUB_AUDIENCE) {
       ctx.addIssue({
         code: 'custom',

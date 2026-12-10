@@ -54,7 +54,8 @@ describe('OAuth state', () => {
 
   it('rejects a tampered state', () => {
     const state = createOAuthState(stateKey, 'owner-1');
-    const tampered = `${state.slice(0, -1)}A`;
+    const replacement = state[4] === 'A' ? 'B' : 'A';
+    const tampered = `${state.slice(0, 4)}${replacement}${state.slice(5)}`;
     expect(() => verifyOAuthState(stateKey, tampered)).toThrow();
   });
 

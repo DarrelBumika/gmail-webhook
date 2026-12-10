@@ -5,6 +5,7 @@ import type { Db } from '../db';
 import type { GmailGateway } from '../gmail/client';
 import type { Logger } from '../logger';
 import {
+  deliveryBackoff,
   enqueueSync,
   type DeliveryJob,
   type Queues,
@@ -12,11 +13,11 @@ import {
   type SyncJob,
 } from '../queues';
 import type { RedisClient } from '../redis';
-import {
-  deliverHermes,
-  enqueueDueDeliveries,
-} from '../services/hermes';
+import type { AiClient } from '../services/ai';
+import { deliverDelivery, enqueueDueDeliveries } from '../services/deliveries';
+import type { DiscordClient } from '../services/discord';
 import { listActiveMailboxIds } from '../services/mailboxes';
+import { readSettings } from '../services/settings';
 import { syncMailbox } from '../services/sync';
 import { renewWatches } from '../services/watch';
 
@@ -25,6 +26,8 @@ export interface WorkerDeps {
   db: Db;
   queues: Queues;
   gmail: GmailGateway;
+  ai: AiClient;
+  discord: DiscordClient;
   cipher: TokenCipher;
   logger: Logger;
   redis: RedisClient;
@@ -57,15 +60,16 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
   const delivery = new Worker<DeliveryJob>(
     'delivery',
     async (job) => {
+      const settings = await readSettings(deps.db, deps.config);
       const currentAttempt = job.attemptsMade + 1;
       const maxAttempts = job.opts.attempts ?? 5;
-      await deliverHermes(
+      await deliverDelivery(
         {
           db: deps.db,
           logger: deps.logger,
-          webhookUrl: deps.config.HERMES_WEBHOOK_URL,
-          webhookSecret: deps.config.HERMES_WEBHOOK_SECRET,
-          timeoutMs: deps.config.HERMES_DELIVERY_TIMEOUT_MS,
+          ai: deps.ai,
+          discord: deps.discord,
+          settings,
         },
         job.data.deliveryId,
         currentAttempt,
@@ -76,6 +80,7 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
       connection: deps.redis,
       prefix,
       concurrency: deps.config.DELIVERY_CONCURRENCY,
+      settings: { backoffStrategy: deliveryBackoff },
     },
   );
 

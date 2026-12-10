@@ -1,40 +1,23 @@
 import 'dotenv/config';
-import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { Worker } from 'bullmq';
 import { createApp } from './app';
-import { isLoopbackHost, loadConfig, type Config } from './config';
-import {
-  parseEncryptionKey,
-  TokenCipher,
-  deriveStateKey,
-} from './crypto';
+import { loadConfig } from './config';
+import { parseEncryptionKey, TokenCipher, deriveStateKey } from './crypto';
 import { createDb } from './db';
 import { createGmailGateway } from './gmail/client';
 import { createLogger } from './logger';
 import { createQueues, registerSchedules } from './queues';
 import { createRedis } from './redis';
 import { createPubSubVerifier } from './security/pubsub';
-import type { Logger } from './logger';
+import { createAiClient } from './services/ai';
+import { createDiscordClient } from './services/discord';
 import { withTimeout } from './util';
 import { createWorkers } from './workers';
-
-function logHermesStartupWarning(config: Config, logger: Logger): void {
-  if (!(existsSync('/.dockerenv') || existsSync('/.containerenv'))) return;
-  const url = new URL(config.HERMES_WEBHOOK_URL);
-  if (!isLoopbackHost(url.hostname)) return;
-  logger.warn(
-    { hermesOrigin: url.origin },
-    'HERMES_WEBHOOK_URL uses loopback inside a container; 127.0.0.1 is this container. ' +
-      'Set a host-reachable URL (for example host.docker.internal) or a compose service name, ' +
-      'and make sure Hermes listens on 0.0.0.0.',
-  );
-}
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.LOG_LEVEL, config.NODE_ENV);
-  logHermesStartupWarning(config, logger);
 
   const encryptionKey = parseEncryptionKey(config.TOKEN_ENCRYPTION_KEY);
   const cipher = new TokenCipher(encryptionKey);
@@ -48,6 +31,8 @@ async function main(): Promise<void> {
 
   const queues = createQueues(redis);
   const gmail = createGmailGateway(config);
+  const ai = createAiClient(config);
+  const discord = createDiscordClient(config);
   const pubsubVerifier = createPubSubVerifier(config);
 
   let server: Server | undefined;
@@ -60,12 +45,18 @@ async function main(): Promise<void> {
       db,
       queues,
       gmail,
+      ai,
+      discord,
       cipher,
       pubsubVerifier,
       logger,
       stateKey,
       healthCheck: async () => {
-        await withTimeout(db.query('select 1'), 2000, 'database health check timed out');
+        await withTimeout(
+          db.query('select 1'),
+          2000,
+          'database health check timed out',
+        );
         await withTimeout(redis.ping(), 2000, 'redis health check timed out');
       },
     });
@@ -88,6 +79,8 @@ async function main(): Promise<void> {
       db,
       queues,
       gmail,
+      ai,
+      discord,
       cipher,
       logger,
       redis: workerRedis,
@@ -98,6 +91,7 @@ async function main(): Promise<void> {
         role: config.PROCESS_ROLE,
         syncConcurrency: config.SYNC_CONCURRENCY,
         deliveryConcurrency: config.DELIVERY_CONCURRENCY,
+        model: config.AI_MODEL,
       },
       'workers started',
     );

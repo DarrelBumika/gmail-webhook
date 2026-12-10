@@ -1,6 +1,7 @@
 import express, {
   type ErrorRequestHandler,
   type Express,
+  type Response,
 } from 'express';
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
@@ -8,13 +9,15 @@ import { z } from 'zod';
 import type { TokenCipher } from './crypto';
 import type { Config } from './config';
 import type { Db } from './db';
+import type { AiClient } from './services/ai';
+import type { DiscordClient } from './services/discord';
 import type { GmailGateway } from './gmail/client';
 import type { Logger } from './logger';
 import { enqueueSync, type Queues } from './queues';
 import { requireApiKey } from './security/apiKey';
 import { createOAuthState, verifyOAuthState } from './security/state';
 import type { PubSubVerifier } from './security/pubsub';
-import { retryDelivery } from './services/hermes';
+import { retryDelivery } from './services/deliveries';
 import {
   deleteMailbox,
   getMailboxByEmail,
@@ -23,18 +26,27 @@ import {
   toPublicMailbox,
   upsertMailbox,
 } from './services/mailboxes';
+import {
+  getDeliveryDetail,
+  getStats,
+  listDeliveries,
+  listMessages,
+} from './services/messages';
+import { readSettings, updateSettings } from './services/settings';
 
 export interface AppDeps {
   config: Config;
   db: Db;
   queues: Queues;
   gmail: GmailGateway;
+  ai: AiClient;
+  discord: DiscordClient;
   cipher: TokenCipher;
   pubsubVerifier: PubSubVerifier;
   logger: Logger;
-    stateKey: Buffer;
-    healthCheck?: () => Promise<void>;
-  }
+  stateKey: Buffer;
+  healthCheck?: () => Promise<void>;
+}
 
 const pubSubEnvelope = z.object({
   message: z.object({ data: z.string().min(1) }),
@@ -46,6 +58,32 @@ const pubSubData = z.object({
 });
 
 const idParam = z.object({ id: z.string().uuid() });
+
+const paginationQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+const deliveryQuery = paginationQuery.extend({
+  status: z.enum(['pending', 'delivered', 'failed', 'skipped']).optional(),
+});
+
+const channelId = z.string().regex(/^\d{5,32}$/);
+
+const settingsBody = z.object({
+  systemPrompt: z.string().min(1).max(20_000),
+  userPromptTemplate: z.string().min(1).max(20_000),
+  model: z.string().trim().min(1).max(200).nullable(),
+  temperature: z.coerce.number().min(0).max(2),
+  discordChannelId: channelId.nullable(),
+  enabled: z.boolean(),
+});
+
+const aiTestBody = z.object({
+  sender: z.string().max(500).default('Alice <alice@example.com>'),
+  subject: z.string().max(500).default('Invoice for last month'),
+  body: z.string().min(1).max(20_000),
+});
 
 export function createApp(deps: AppDeps): Express {
   const app = express();
@@ -66,6 +104,26 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
+  const oauthResult = (
+    res: Response,
+    status: number,
+    body: Record<string, unknown>,
+  ): void => {
+    if (!deps.config.DASHBOARD_URL) {
+      res.status(status).json(body);
+      return;
+    }
+
+    const url = new URL(deps.config.DASHBOARD_URL);
+    if (status >= 400) {
+      url.searchParams.set('error', String(body.error ?? 'oauth_failed'));
+    } else {
+      const mailbox = body.mailbox as { email?: string } | undefined;
+      if (mailbox?.email) url.searchParams.set('connected', mailbox.email);
+    }
+    res.redirect(url.toString());
+  };
+
   app.get('/health', async (_req, res) => {
     try {
       if (deps.healthCheck) await deps.healthCheck();
@@ -84,11 +142,11 @@ export function createApp(deps: AppDeps): Express {
   app.get('/auth/google/callback', async (req, res) => {
     const query = req.query as Record<string, string | undefined>;
     if (query.error) {
-      res.status(400).json({ error: 'oauth_denied', detail: query.error });
+      oauthResult(res, 400, { error: 'oauth_denied', detail: query.error });
       return;
     }
     if (!query.code || !query.state) {
-      res.status(400).json({ error: 'missing_code_or_state' });
+      oauthResult(res, 400, { error: 'missing_code_or_state' });
       return;
     }
 
@@ -96,7 +154,7 @@ export function createApp(deps: AppDeps): Express {
     try {
       stateOwner = verifyOAuthState(deps.stateKey, query.state).ownerId;
     } catch {
-      res.status(400).json({ error: 'invalid_state' });
+      oauthResult(res, 400, { error: 'invalid_state' });
       return;
     }
 
@@ -105,7 +163,7 @@ export function createApp(deps: AppDeps): Express {
       tokens = await deps.gmail.exchangeCode(query.code);
     } catch (error) {
       deps.logger.warn({ err: error }, 'OAuth code exchange failed');
-      res.status(400).json({ error: 'oauth_exchange_failed' });
+      oauthResult(res, 400, { error: 'oauth_exchange_failed' });
       return;
     }
 
@@ -124,7 +182,7 @@ export function createApp(deps: AppDeps): Express {
     });
 
     await enqueueSync(deps.queues, mailbox.id, 'manual');
-    res.status(200).json({ mailbox: toPublicMailbox(mailbox) });
+    oauthResult(res, 200, { mailbox: toPublicMailbox(mailbox) });
   });
 
   app.post('/webhook/gmail', async (req, res) => {
@@ -136,11 +194,9 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
 
-    // From here on the request is really from Pub/Sub.
-    // Bad payloads can never succeed on retry, so ack (204) and drop them.
     const envelope = pubSubEnvelope.safeParse(req.body);
     if (!envelope.success) {
-      console.warn('Dropped: invalid envelope', envelope.error.issues);
+      deps.logger.warn({ issues: envelope.error.issues }, 'dropped invalid envelope');
       res.status(204).end();
       return;
     }
@@ -151,14 +207,14 @@ export function createApp(deps: AppDeps): Express {
         Buffer.from(envelope.data.message.data, 'base64url').toString('utf8'),
       );
     } catch {
-      console.warn('Dropped: message.data is not JSON');
+      deps.logger.warn('dropped non-JSON Pub/Sub data');
       res.status(204).end();
       return;
     }
 
     const parsed = pubSubData.safeParse(data);
     if (!parsed.success) {
-      console.warn('Dropped: invalid Gmail payload', parsed.error.issues);
+      deps.logger.warn({ issues: parsed.error.issues }, 'dropped invalid Gmail payload');
       res.status(204).end();
       return;
     }
@@ -173,18 +229,34 @@ export function createApp(deps: AppDeps): Express {
         res.status(204).end();
         return;
       }
-  
+
       await enqueueSync(deps.queues, mailbox.id, 'push');
       res.status(204).end();
-    } catch (err) {
-      // Temporary failure (database or queue down): a retry can help.
-      console.error('Webhook failed', err);
+    } catch (error) {
+      deps.logger.error({ err: error }, 'webhook failed');
       res.status(500).json({ error: 'internal_error' });
     }
   });
 
   app.get('/mailboxes', apiKey, async (_req, res) => {
     res.json({ mailboxes: await listMailboxes(deps.db, ownerId) });
+  });
+
+  app.post('/mailboxes/:id/resync', apiKey, async (req, res) => {
+    const parsedId = idParam.safeParse(req.params);
+    if (!parsedId.success) {
+      res.status(400).json({ error: 'invalid_request' });
+      return;
+    }
+
+    const mailbox = await getMailboxById(deps.db, ownerId, parsedId.data.id);
+    if (!mailbox) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+
+    await enqueueSync(deps.queues, mailbox.id, 'manual');
+    res.status(202).json({ status: 'queued' });
   });
 
   app.delete('/mailboxes/:id', apiKey, async (req, res) => {
@@ -225,6 +297,52 @@ export function createApp(deps: AppDeps): Express {
     res.status(204).end();
   });
 
+  app.get('/stats', apiKey, async (_req, res) => {
+    const [stats, deliveryJobs, syncJobs] = await Promise.all([
+      getStats(deps.db),
+      deps.queues.delivery.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+      deps.queues.sync.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+    ]);
+
+    res.json({
+      ...stats,
+      queues: { delivery: deliveryJobs, sync: syncJobs },
+    });
+  });
+
+  app.get('/messages', apiKey, async (req, res) => {
+    const parsed = paginationQuery.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_request' });
+      return;
+    }
+    res.json(await listMessages(deps.db, parsed.data));
+  });
+
+  app.get('/deliveries', apiKey, async (req, res) => {
+    const parsed = deliveryQuery.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_request' });
+      return;
+    }
+    res.json(await listDeliveries(deps.db, parsed.data));
+  });
+
+  app.get('/deliveries/:id', apiKey, async (req, res) => {
+    const parsedId = idParam.safeParse(req.params);
+    if (!parsedId.success) {
+      res.status(400).json({ error: 'invalid_request' });
+      return;
+    }
+
+    const delivery = await getDeliveryDetail(deps.db, parsedId.data.id);
+    if (!delivery) {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    res.json({ delivery });
+  });
+
   app.post('/deliveries/:id/retry', apiKey, async (req, res) => {
     const parsedId = idParam.safeParse(req.params);
     if (!parsedId.success) {
@@ -244,6 +362,92 @@ export function createApp(deps: AppDeps): Express {
     }
 
     res.status(202).json({ status: 'pending' });
+  });
+
+  app.get('/settings', apiKey, async (_req, res) => {
+    res.json({ settings: await readSettings(deps.db, deps.config) });
+  });
+
+  app.put('/settings', apiKey, async (req, res) => {
+    const parsed = settingsBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_request', issues: parsed.error.issues });
+      return;
+    }
+
+    const settings = await updateSettings(deps.db, deps.config, parsed.data);
+    res.json({ settings });
+  });
+
+  app.post('/ai/test', apiKey, async (req, res) => {
+    const parsed = aiTestBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'invalid_request' });
+      return;
+    }
+
+    const settings = await readSettings(deps.db, deps.config);
+    try {
+      const decision = await deps.ai.analyze(
+        {
+          mailbox: 'test@example.com',
+          sender: parsed.data.sender,
+          subject: parsed.data.subject,
+          receivedAt: new Date(),
+          body: parsed.data.body,
+        },
+        settings,
+      );
+      res.json({
+        decision: {
+          notify: decision.notify,
+          message: decision.message,
+          reason: decision.reason,
+        },
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      deps.logger.warn({ err: error }, 'AI dry run failed');
+      res.status(502).json({ error: 'ai_failed', detail });
+    }
+  });
+
+  app.get('/discord/status', apiKey, async (_req, res) => {
+    const settings = await readSettings(deps.db, deps.config);
+    try {
+      const [bot, channel] = await Promise.all([
+        deps.discord.getBot(),
+        deps.discord.getChannel(settings.discordChannelId),
+      ]);
+      res.json({
+        ok: true,
+        channelId: settings.discordChannelId,
+        bot,
+        channel,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      res.json({
+        ok: false,
+        channelId: settings.discordChannelId,
+        detail,
+      });
+    }
+  });
+
+  app.post('/discord/test', apiKey, async (_req, res) => {
+    const settings = await readSettings(deps.db, deps.config);
+    try {
+      const messageId = await deps.discord.post(
+        settings.discordChannelId,
+        'Gmail → Discord bridge test message. Delivery is configured correctly.',
+      );
+      res.json({ ok: true, messageId });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      deps.logger.warn({ err: error }, 'Discord test message failed');
+      res.status(502).json({ ok: false, detail });
+    }
   });
 
   app.use((_req, res) => {
