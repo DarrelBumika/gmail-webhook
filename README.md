@@ -223,7 +223,7 @@ Migration `004_ai_discord.sql` marks deliveries left pending by the old bridge a
 
 ## Docker deployment
 
-`docker-compose.prod.yml` runs Postgres, Redis, the API, and the worker. The dashboard is a build stage in the API image, served by the API under `/dashboard`; only the API publishes a loopback port (`127.0.0.1:3000`). There is no TLS proxy in the stack: you put an HTTPS reverse proxy in front. Postgres and Redis stay on an internal network.
+`docker-compose.prod.yml` runs Postgres, Redis, the API, and the worker from the image published to GitHub Container Registry (GHCR). The dashboard is built into that image and served by the API under `/dashboard`; only the API publishes a loopback port (`127.0.0.1:3000`). There is no TLS proxy in the stack: you put an HTTPS reverse proxy in front. Postgres and Redis stay on an internal network.
 
 You need a host with Docker Engine + Compose v2, a DNS `A`/`AAAA` record for `DOMAIN`, an HTTPS reverse proxy on that host, and inbound TCP 80/443 to the proxy.
 
@@ -237,6 +237,34 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 | everything else | `http://127.0.0.1:3000` (JSON API) |
 
 `DOMAIN` only feeds public URLs (`GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, `DASHBOARD_URL`), so the proxy must serve exactly that hostname over HTTPS. Set `API_PORT` in `.env` if the default collides with something else on the host.
+
+### Releases and registry
+
+`.github/workflows/publish.yml` builds a multi-arch image (`linux/amd64`, `linux/arm64`) on pushes to `main` and on `v*` tags and pushes it to GHCR:
+
+| Tag | When |
+| --- | --- |
+| `latest` | default branch or a `v*` release |
+| `sha-<short>` | every push |
+| `v1.2.3`, `1.2.3`, `1.2` | git tag `v1.2.3` |
+
+Deploy a version by setting `IMAGE_TAG` in `.env`, for example `IMAGE_TAG=sha-abc1234` or `IMAGE_TAG=1.2.3`:
+
+```bash
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
+docker compose -f docker-compose.prod.yml up -d
+```
+
+The package is private by default. On the VPS, authenticate once with a GitHub PAT that has `read:packages`:
+
+```bash
+echo "$CR_PAT" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+```
+
+Make the package public in its package settings if you want anonymous pulls. Do not use a write-enabled token on the server.
+
+Rollback: set `IMAGE_TAG` to the previous release or sha, then run `pull` and `up -d`. Pin a tag or digest; `latest` is convenient but mutable.
 
 ### First deploy
 
@@ -258,11 +286,14 @@ openssl rand -hex 32    # DASHBOARD_SESSION_SECRET
 openssl rand -base64 32 # TOKEN_ENCRYPTION_KEY
 ```
 
+The image must exist in GHCR: push to `main` or create a `v*` tag so CI publishes it. To deploy a local build instead, tag it and set `IMAGE_REPO`/`IMAGE_TAG` accordingly.
+
 Apply the schema, then start the stack:
 
 ```bash
+docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
 ```
 
@@ -285,7 +316,8 @@ docker compose -f docker-compose.prod.yml ps
 
 # Deploy new code
 git pull
-docker compose -f docker-compose.prod.yml build
+# Set IMAGE_TAG to the release or sha in .env
+docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml --profile tools run --rm migrate
 docker compose -f docker-compose.prod.yml up -d
 
@@ -299,6 +331,7 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 ### Notes
 
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `GOOGLE_REDIRECT_URI`, `PUBSUB_AUDIENCE`, and `DASHBOARD_URL` from `.env` values; edit `x-app-env`, not per-service copies.
+- Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. Pin `IMAGE_TAG` to a release tag or commit sha.
 - Migrations run as the one-shot `migrate` service under the `tools` profile, not on container start.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
 - If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API already joins it.

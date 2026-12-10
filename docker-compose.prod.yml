@@ -19,8 +19,9 @@ x-app-env: &app-env
   DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
 
 x-app: &app
-  build: .
-  image: gmail-webhook:latest
+  # Pulled from GHCR by .github/workflows/publish.yml. Build locally with:
+  # docker build -t ghcr.io/darrelbumika/gmail-webhook:local .
+  image: ${IMAGE_REPO:-ghcr.io/darrelbumika/gmail-webhook}:${IMAGE_TAG:-latest}
   restart: unless-stopped
   env_file:
     - .env

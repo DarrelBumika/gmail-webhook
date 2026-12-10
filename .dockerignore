@@ -8,4 +8,6 @@ coverage
 tests
 dashboard/node_modules
 dashboard/dist
+dashboard/.env
+dashboard/.env.*
 *.log
