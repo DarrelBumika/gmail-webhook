@@ -100,8 +100,13 @@ export function createDiscordClient(
     }
 
     if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      let detail = redactText(
+        text.replace(/\s+/g, ' ').trim().slice(0, 300),
+        secrets,
+      );
+
       if (response.status === 429) {
-        const text = await response.text().catch(() => '');
         let retryAfterMs: number | undefined;
         try {
           const parsed = JSON.parse(text) as { retry_after?: number };
@@ -111,10 +116,14 @@ export function createDiscordClient(
         } catch {
           // Keep the generic message when the body is not JSON.
         }
-        throw new RetryableError('Discord rate limited', retryAfterMs);
+        throw new RetryableError(
+          `Discord rate limited${detail ? `: ${detail}` : ''}`,
+          retryAfterMs,
+        );
       }
 
-      const message = `Discord responded with ${response.status}`;
+      if (!detail) detail = 'no response body';
+      const message = `Discord responded with ${response.status}: ${detail}`;
       if (PERMANENT_STATUS.has(response.status)) {
         throw new PermanentError(message);
       }

@@ -80,7 +80,7 @@ To exercise the webhook locally without Google, set `PUBSUB_VERIFY=false`, then 
 
 ### Runtime (dashboard)
 
-Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stored in one `runtime_config` row and edited on the [Settings](/dashboard/settings) page. Environment variables with the same names remain optional fallbacks; a saved dashboard value wins. Secrets (Google client secret, AI API key, Discord bot token) are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY` and are write-only through the API — the UI shows "configured, ending in ••••1234" and never the value. Clearing a secret writes an empty marker so the environment fallback is bypassed. Changing the AI base URL (or sending one in a test override) requires re-entering the AI API key so a stored key is never sent to a new host. Dashboard saves and AI test calls reject loopback, private, link-local, single-label and metadata hosts after DNS resolution; test results never include upstream response bodies.
+Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stored in one `runtime_config` row and edited on the [Settings](/dashboard/settings) page. Environment variables with the same names remain optional fallbacks; a saved dashboard value wins. Secrets (Google client secret, AI API key, Discord bot token) are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY` and are write-only through the API — the UI shows "configured, ending in ••••1234" and never the value. Clearing a secret writes an empty marker so the environment fallback is bypassed.
 
 | Setting | Env fallback | Notes |
 | --- | --- | --- |
@@ -88,7 +88,7 @@ Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stor
 | OAuth redirect URI | `GOOGLE_REDIRECT_URI` | Derived from the public base URL; shown read-only with a copy button |
 | Pub/Sub topic | `PUBSUB_TOPIC` | Full `projects/<project>/topics/<topic>` name |
 | Pub/Sub audience / push service account | `PUBSUB_AUDIENCE` / `PUBSUB_SERVICE_ACCOUNT` | Audience defaults to `<public base>/webhook/gmail`; the service account is required when verification is on |
-| AI base URL / API key / model / timeout | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_TIMEOUT_MS` | Any public OpenAI-compatible `/chat/completions` endpoint; dashboard saves/tests reject local/private hosts (use `AI_BASE_URL` env for a local server) |
+| AI base URL / API key / model / timeout | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_TIMEOUT_MS` | Any OpenAI-compatible `/chat/completions` endpoint; http is allowed for local servers |
 | Discord bot token / channel / timeout / max chunks | `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID` / `DISCORD_TIMEOUT_MS` / `DISCORD_MAX_CHUNKS` | Default channel for deliveries |
 | Public base URL | `PUBLIC_BASE_URL` (or `GOOGLE_REDIRECT_URI` / `DASHBOARD_URL`) | Derives the redirect URI, push endpoint/audience and dashboard URL; shown read-only with copy buttons |
 | Message body cap (Advanced) | `MESSAGE_BODY_MAX_CHARS` | Applied when storing message bodies |
