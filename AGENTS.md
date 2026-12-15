@@ -56,6 +56,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production. Settings pages edit `runtime_config`; the Overview setup checklist reads `/dashboard/api/config`.
 - `docker-compose.yml` — local Postgres and Redis.
 - `docker-compose.prod.yml`, `.env.production.example` — Docker stack: Postgres, Redis, API, worker. The dashboard is built into the API image; the stack pulls `IMAGE_REPO:IMAGE_TAG` from GHCR, and only the API publishes a loopback port for an external HTTPS reverse proxy. The one-shot `migrate` service runs before api/worker on every `up -d` and is idempotent.
+- `.github/workflows/pipeline.yml` — the only CI/CD workflow. `backend`, `dashboard` and `migrations` jobs run in parallel on every PR and push; `image` needs all three and only pushes to GHCR on `main`, `v*` tags and `workflow_dispatch`. Keep it a single file: the image build must stay gated on the checks.
 - `tests/` — hermetic Vitest (supertest + fake DB/queues/Gmail + mocked fetch for AI/Discord); keep it service-free.
 
 Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and `start:deploy`. Do not reintroduce a PaaS deployment path.

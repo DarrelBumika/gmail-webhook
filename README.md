@@ -262,7 +262,7 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 
 ### Releases and registry
 
-`.github/workflows/publish.yml` builds a multi-arch image (`linux/amd64`, `linux/arm64`) on pushes to `main` and on `v*` tags and pushes it to GHCR:
+`.github/workflows/pipeline.yml` runs the checks first (`npm run typecheck`, `npm test`, `npm run build`, the dashboard typecheck and build, and the migrations against an empty Postgres 16) and only then builds the image. The image job builds on every pull request to `main`/`development` and every push, but pushes to GHCR only for `main`, `v*` tags and manual `workflow_dispatch` runs, so a branch build never publishes. It is a multi-arch image (`linux/amd64`, `linux/arm64`):
 
 | Tag | When |
 | --- | --- |
