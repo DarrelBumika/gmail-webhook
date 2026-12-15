@@ -15,6 +15,7 @@ import {
 import { configEnv, jsonResponse, testConfig } from './support';
 import type { Queues } from '../src/queues';
 import type { GmailGateway } from '../src/gmail/client';
+import type { LookupHost } from '../src/security/outbound';
 
 const key = Buffer.alloc(32, 11);
 const cipher = new TokenCipher(key);
@@ -124,7 +125,11 @@ function createGmail(): GmailGateway {
   } as unknown as GmailGateway;
 }
 
-function createAppWithRuntime(row: RuntimeRow, appConfig = config) {
+function createAppWithRuntime(
+  row: RuntimeRow,
+  appConfig = config,
+  lookupHost?: LookupHost,
+) {
   const { db, state } = createMemoryDb(row);
   const runtime = createRuntimeConfigProvider({
     db,
@@ -144,6 +149,7 @@ function createAppWithRuntime(row: RuntimeRow, appConfig = config) {
     pubsubVerifier: { verify: vi.fn(async () => true) },
     logger: createLogger('silent', 'test'),
     stateKey,
+    lookupHost,
   });
   return { app, db, state, runtime };
 }
@@ -337,16 +343,19 @@ describe('runtime config secrets', () => {
     await request(app)
       .put('/dashboard/api/config')
       .set('Cookie', cookie)
-      .send({ aiBaseUrl: 'https://provider.example/v1/' })
+      .send({
+        aiBaseUrl: 'https://93.184.216.34/v1/',
+        aiApiKey: 'new-key',
+      })
       .expect(200);
 
-    expect(state.row.ai_base_url).toBe('https://provider.example/v1');
+    expect(state.row.ai_base_url).toBe('https://93.184.216.34/v1');
     const response = await request(app)
       .get('/dashboard/api/config')
       .set('Cookie', cookie)
       .expect(200);
     expect(response.body.config.sections.ai.baseUrl).toMatchObject({
-      value: 'https://provider.example/v1',
+      value: 'https://93.184.216.34/v1',
       source: 'database',
     });
   });
@@ -371,6 +380,181 @@ describe('runtime config secrets', () => {
       .put('/dashboard/api/config')
       .send({ aiModel: 'x' })
       .expect(401);
+  });
+
+  it('requires the AI key to be re-entered when the base URL changes', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_base_url: 'https://93.184.216.34/v1',
+      ai_api_key: cipher.encrypt('stored-key'),
+    };
+    const { app, state } = createAppWithRuntime(row);
+    const cookie = await login(app);
+
+    const rejected = await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiBaseUrl: 'https://1.1.1.1/v1' })
+      .expect(400);
+
+    expect(rejected.body.error).toBe('invalid_request');
+    expect(rejected.body.issues[0].path).toBe('aiApiKey');
+    expect(state.row.ai_base_url).toBe('https://93.184.216.34/v1');
+
+    await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiBaseUrl: 'https://1.1.1.1/v1', aiApiKey: 'new-key' })
+      .expect(200);
+    expect(state.row.ai_base_url).toBe('https://1.1.1.1/v1');
+  });
+
+  it('allows saving the same normalized base URL without re-entering the key', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_base_url: 'https://93.184.216.34/v1',
+      ai_api_key: cipher.encrypt('stored-key'),
+    };
+    const { app, state } = createAppWithRuntime(row);
+    const cookie = await login(app);
+
+    await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiBaseUrl: 'https://93.184.216.34/v1/' })
+      .expect(200);
+    expect(state.row.ai_base_url).toBe('https://93.184.216.34/v1');
+  });
+
+  it('rejects AI test overrides that change the base URL without a key', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const row: RuntimeRow = {
+        ...emptyRow,
+        ai_base_url: 'https://93.184.216.34/v1',
+        ai_api_key: cipher.encrypt('stored-key'),
+      };
+      const { app } = createAppWithRuntime(row);
+      const cookie = await login(app);
+
+      const response = await request(app)
+        .post('/dashboard/api/config/test')
+        .set('Cookie', cookie)
+        .send({
+          section: 'ai',
+          overrides: { aiBaseUrl: 'https://1.1.1.1/v1' },
+        })
+        .expect(400);
+
+      expect(response.body.issues[0].path).toBe('overrides.aiApiKey');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects SSRF targets as AI base URLs', async () => {
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_base_url: 'https://93.184.216.34/v1',
+      ai_api_key: cipher.encrypt('stored-key'),
+    };
+    const { app, state } = createAppWithRuntime(row);
+    const cookie = await login(app);
+    const blocked = [
+      'http://127.0.0.1/v1',
+      'http://localhost:8080/v1',
+      'http://10.0.0.5/v1',
+      'http://192.168.1.20/v1',
+      'http://169.254.169.254/latest/meta-data',
+      'http://[::1]/v1',
+      'http://[::ffff:127.0.0.1]/v1',
+      'http://redis:6379',
+      'http://metadata.google.internal/computeMetadata/v1',
+    ];
+
+    for (const aiBaseUrl of blocked) {
+      const response = await request(app)
+        .put('/dashboard/api/config')
+        .set('Cookie', cookie)
+        .send({ aiBaseUrl, aiApiKey: 'attacker-key' })
+        .expect(400);
+      expect(response.body.issues[0].path).toBe('aiBaseUrl');
+    }
+    expect(state.row.ai_base_url).toBe('https://93.184.216.34/v1');
+
+    const testResponse = await request(app)
+      .post('/dashboard/api/config/test')
+      .set('Cookie', cookie)
+      .send({
+        section: 'ai',
+        overrides: { aiBaseUrl: 'http://127.0.0.1/v1', aiApiKey: 'attacker-key' },
+      })
+      .expect(400);
+    expect(testResponse.body.issues[0].path).toBe('overrides.aiBaseUrl');
+  });
+
+  it('rejects AI base URLs whose DNS resolution points at a private address', async () => {
+    const lookupHost = vi.fn(async () => [
+      { address: '10.0.0.7', family: 4 },
+    ]);
+    const row: RuntimeRow = {
+      ...emptyRow,
+      ai_base_url: 'https://93.184.216.34/v1',
+      ai_api_key: cipher.encrypt('stored-key'),
+    };
+    const { app } = createAppWithRuntime(row, config, lookupHost);
+    const cookie = await login(app);
+
+    const response = await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiBaseUrl: 'https://rebind.example/v1', aiApiKey: 'new-key' })
+      .expect(400);
+    expect(response.body.issues[0].path).toBe('aiBaseUrl');
+
+    const testResponse = await request(app)
+      .post('/dashboard/api/config/test')
+      .set('Cookie', cookie)
+      .send({
+        section: 'ai',
+        overrides: {
+          aiBaseUrl: 'https://rebind.example/v1',
+          aiApiKey: 'new-key',
+        },
+      })
+      .expect(400);
+    expect(testResponse.body.issues[0].path).toBe('overrides.aiBaseUrl');
+  });
+
+  it('does not return raw upstream response bodies from the AI test', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response('{"error":"sensitive upstream body"}', { status: 400 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const row: RuntimeRow = {
+        ...emptyRow,
+        ai_base_url: 'https://93.184.216.34/v1',
+        ai_api_key: cipher.encrypt('stored-key'),
+      };
+      const { app } = createAppWithRuntime(row);
+      const cookie = await login(app);
+
+      const response = await request(app)
+        .post('/dashboard/api/config/test')
+        .set('Cookie', cookie)
+        .send({ section: 'ai' })
+        .expect(200);
+
+      expect(response.body.ok).toBe(false);
+      expect(response.body.error).toBe('AI provider responded with 400');
+      expect(JSON.stringify(response.body)).not.toContain('sensitive upstream body');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
