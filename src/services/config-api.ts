@@ -133,9 +133,12 @@ function issues(error: z.ZodError): { path: string; message: string }[] {
 
 function normalizePatch(patch: ConfigPatch): ConfigPatch {
   const result: ConfigPatch = { ...patch };
-  for (const key of ['aiBaseUrl', 'publicBaseUrl'] as const) {
-    const value = result[key];
-    if (typeof value === 'string') result[key] = new URL(value).origin;
+  if (typeof result.publicBaseUrl === 'string') {
+    result.publicBaseUrl = new URL(result.publicBaseUrl).origin;
+  }
+  if (typeof result.aiBaseUrl === 'string') {
+    // Providers like OpenAI (`/v1`) and OpenRouter (`/api/v1`) need their path kept.
+    result.aiBaseUrl = result.aiBaseUrl.replace(/\/+$/, '');
   }
   return result;
 }
