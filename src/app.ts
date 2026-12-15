@@ -38,7 +38,6 @@ import {
   recordFailure,
 } from './security/throttle';
 import type { PubSubVerifier } from './security/pubsub';
-import type { LookupHost } from './security/outbound';
 import { retryDelivery } from './services/deliveries';
 import {
   deleteMailbox,
@@ -69,7 +68,6 @@ export interface AppDeps {
   logger: Logger;
   stateKey: Buffer;
   healthCheck?: () => Promise<void>;
-  lookupHost?: LookupHost;
 }
 
 const pubSubEnvelope = z.object({
@@ -308,7 +306,6 @@ export function createApp(deps: AppDeps): Express {
       cipher: deps.cipher,
       logger: deps.logger,
       ownerId,
-      lookupHost: deps.lookupHost,
     }),
   );
 

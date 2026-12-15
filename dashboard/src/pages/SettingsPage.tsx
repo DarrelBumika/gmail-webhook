@@ -536,7 +536,7 @@ export function SettingsPage() {
               value={drafts.aiBaseUrl}
               onChange={(value) => update('aiBaseUrl', value)}
               placeholder="https://api.openai.com/v1"
-              hint="Public http(s) hosts only. Changing the base URL requires re-entering the AI API key; configure local servers through AI_BASE_URL."
+              hint="http:// is allowed for local servers such as Ollama."
             />
             <SecretField
               label="aiApiKey"
