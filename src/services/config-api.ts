@@ -16,6 +16,11 @@ import { createDiscordClient } from './discord';
 import { readSettings } from './settings';
 import { applyConfigPatch } from './config-store';
 import { redactMessage, runtimeSecrets } from '../redact';
+import {
+  assertSafeOutboundUrl,
+  UnsafeOutboundUrlError,
+  type LookupHost,
+} from '../security/outbound';
 
 export interface ConfigApiDeps {
   db: Db;
@@ -24,6 +29,7 @@ export interface ConfigApiDeps {
   cipher: TokenCipher;
   logger: Logger;
   ownerId: string;
+  lookupHost?: LookupHost;
 }
 
 const httpUrl = z
@@ -133,11 +139,80 @@ function issues(error: z.ZodError): { path: string; message: string }[] {
 
 function normalizePatch(patch: ConfigPatch): ConfigPatch {
   const result: ConfigPatch = { ...patch };
-  for (const key of ['aiBaseUrl', 'publicBaseUrl'] as const) {
-    const value = result[key];
-    if (typeof value === 'string') result[key] = new URL(value).origin;
+  if (typeof result.publicBaseUrl === 'string') {
+    result.publicBaseUrl = new URL(result.publicBaseUrl).origin;
+  }
+  if (typeof result.aiBaseUrl === 'string') {
+    // Providers like OpenAI (`/v1`) and OpenRouter (`/api/v1`) need their path kept.
+    result.aiBaseUrl = result.aiBaseUrl.replace(/\/+$/, '');
   }
   return result;
+}
+
+function normalizedAiBaseUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const normalized = value.trim().replace(/\/+$/, '');
+  return normalized || null;
+}
+
+function aiBaseUrlChanged(
+  current: RuntimeConfig,
+  patch: ConfigPatch,
+): boolean {
+  if (patch.aiBaseUrl === undefined) return false;
+  return (
+    normalizedAiBaseUrl(patch.aiBaseUrl) !==
+    normalizedAiBaseUrl(current.ai.baseUrl)
+  );
+}
+
+interface ConfigIssue {
+  path: string;
+  message: string;
+}
+
+function outboundErrorMessage(error: unknown): string {
+  if (error instanceof UnsafeOutboundUrlError) return error.message;
+  return 'AI base URL is not allowed';
+}
+
+async function validateAiPatch(
+  current: RuntimeConfig,
+  patch: ConfigPatch,
+  options: {
+    pathPrefix?: string;
+    failOnLookupError: boolean;
+    lookupHost?: LookupHost;
+  },
+): Promise<ConfigIssue[]> {
+  if (patch.aiBaseUrl === undefined) return [];
+  const prefix = options.pathPrefix ?? '';
+  if (
+    aiBaseUrlChanged(current, patch) &&
+    !patch.aiApiKey &&
+    !patch.clearAiApiKey
+  ) {
+    return [
+      {
+        path: `${prefix}aiApiKey`,
+        message: 're-enter the AI API key when the base URL changes',
+      },
+    ];
+  }
+  try {
+    await assertSafeOutboundUrl(patch.aiBaseUrl, {
+      lookupHost: options.lookupHost,
+      failOnLookupError: options.failOnLookupError,
+    });
+  } catch (error) {
+    return [
+      {
+        path: `${prefix}aiBaseUrl`,
+        message: outboundErrorMessage(error),
+      },
+    ];
+  }
+  return [];
 }
 
 function googleChecks(config: RuntimeConfig): ConfigTestResult['checks'] {
@@ -208,6 +283,16 @@ async function runTest(
   if (section === 'ai') {
     if (!candidate.ai.configured) {
       return { ok: false, error: 'not configured: ai' };
+    }
+    if (overrides.aiBaseUrl === undefined) {
+      try {
+        await assertSafeOutboundUrl(candidate.ai.baseUrl!, {
+          lookupHost: deps.lookupHost,
+          failOnLookupError: true,
+        });
+      } catch (error) {
+        return { ok: false, error: outboundErrorMessage(error) };
+      }
     }
     const settings = await readSettings(deps.db);
     const started = Date.now();
@@ -287,7 +372,17 @@ export function createConfigApi(deps: ConfigApiDeps): Router {
       return;
     }
     try {
-      res.json(await applyConfigPatch(deps, normalizePatch(parsed.data)));
+      const current = await deps.runtime.get();
+      const patch = normalizePatch(parsed.data);
+      const problems = await validateAiPatch(current, patch, {
+        failOnLookupError: false,
+        lookupHost: deps.lookupHost,
+      });
+      if (problems.length > 0) {
+        res.status(400).json({ error: 'invalid_request', issues: problems });
+        return;
+      }
+      res.json(await applyConfigPatch(deps, patch));
     } catch (error) {
       next(error);
     }
@@ -300,11 +395,24 @@ export function createConfigApi(deps: ConfigApiDeps): Router {
       return;
     }
     try {
+      const overrides = normalizePatch(parsed.data.overrides ?? {});
+      if (parsed.data.section === 'ai') {
+        const current = await deps.runtime.get();
+        const problems = await validateAiPatch(current, overrides, {
+          pathPrefix: 'overrides.',
+          failOnLookupError: true,
+          lookupHost: deps.lookupHost,
+        });
+        if (problems.length > 0) {
+          res.status(400).json({ error: 'invalid_request', issues: problems });
+          return;
+        }
+      }
       res.json(
         await runTest(
           deps,
           parsed.data.section,
-          parsed.data.overrides ?? {},
+          overrides,
           parsed.data.sample,
         ),
       );

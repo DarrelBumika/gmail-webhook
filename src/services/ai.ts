@@ -51,10 +51,6 @@ export function extractJsonObject(content: string): unknown {
   }
 }
 
-function errorDetail(text: string, secrets: string[]): string {
-  return redactText(text.replace(/\s+/g, ' ').trim().slice(0, 300), secrets);
-}
-
 export async function analyzeWithRuntime(
   runtime: RuntimeConfig,
   settings: Settings,
@@ -102,10 +98,7 @@ export async function analyzeWithRuntime(
   }
 
   if (!response.ok) {
-    const detail = errorDetail(await response.text().catch(() => ''), secrets);
-    const message = `AI provider responded with ${response.status}${
-      detail ? `: ${detail}` : ''
-    }`;
+    const message = `AI provider responded with ${response.status}`;
     if (PERMANENT_STATUS.has(response.status)) {
       throw new PermanentError(message);
     }
