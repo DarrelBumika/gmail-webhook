@@ -330,6 +330,40 @@ describe('runtime config secrets', () => {
     expect(state.row.ai_model).toBe('keep-me');
   });
 
+  it('keeps the path prefix on the AI base URL', async () => {
+    const { app, state } = createAppWithRuntime({ ...emptyRow });
+    const cookie = await login(app);
+
+    await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ aiBaseUrl: 'https://provider.example/v1/' })
+      .expect(200);
+
+    expect(state.row.ai_base_url).toBe('https://provider.example/v1');
+    const response = await request(app)
+      .get('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(response.body.config.sections.ai.baseUrl).toMatchObject({
+      value: 'https://provider.example/v1',
+      source: 'database',
+    });
+  });
+
+  it('still reduces the public base URL to its origin', async () => {
+    const { app, state } = createAppWithRuntime({ ...emptyRow });
+    const cookie = await login(app);
+
+    await request(app)
+      .put('/dashboard/api/config')
+      .set('Cookie', cookie)
+      .send({ publicBaseUrl: 'https://bridge.example/app/' })
+      .expect(200);
+
+    expect(state.row.public_base_url).toBe('https://bridge.example');
+  });
+
   it('requires a session for the config routes', async () => {
     const { app } = createAppWithRuntime({ ...emptyRow });
     await request(app).get('/dashboard/api/config').expect(401);
