@@ -12,8 +12,23 @@ export interface DiscordChannelInfo {
   name: string;
 }
 
+export interface DiscordChunkProgress {
+  index: number;
+  total: number;
+  messageId: string;
+}
+
+export interface DiscordPostOptions {
+  fromIndex?: number;
+  onChunk?: (progress: DiscordChunkProgress) => Promise<void>;
+}
+
 export interface DiscordClient {
-  post(channelId: string, content: string): Promise<string>;
+  post(
+    channelId: string,
+    content: string,
+    options?: DiscordPostOptions,
+  ): Promise<string>;
   getBot(): Promise<DiscordIdentity>;
   getChannel(channelId: string): Promise<DiscordChannelInfo>;
 }
@@ -126,27 +141,36 @@ export function createDiscordClient(
   }
 
   return {
-    async post(channelId, content) {
+    async post(channelId, content, options = {}) {
       return withConfig(async (config) => {
         const chunks = splitMessage(content, config.discord.maxChunks);
         if (chunks.length === 0) {
           throw new PermanentError('Discord message is empty');
         }
 
+        const fromIndex = Math.max(
+          0,
+          Math.min(options.fromIndex ?? 0, chunks.length),
+        );
         let firstId = '';
-        for (const chunk of chunks) {
+        for (let index = fromIndex; index < chunks.length; index += 1) {
           const message = await request<{ id: string }>(
             config,
             `/channels/${encodeURIComponent(channelId)}/messages`,
             {
               method: 'POST',
               body: JSON.stringify({
-                content: chunk,
+                content: chunks[index],
                 allowed_mentions: { parse: [] },
               }),
             },
           );
           if (!firstId) firstId = message.id;
+          await options.onChunk?.({
+            index,
+            total: chunks.length,
+            messageId: message.id,
+          });
         }
         return firstId;
       });
