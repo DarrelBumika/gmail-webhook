@@ -183,7 +183,7 @@ Bot identity and channel reachability are checked by `GET /users/@me` and `GET /
 Authentication:
 
 - Password from `DASHBOARD_PASSWORD`, compared with `timingSafeEqual`.
-- Signed httpOnly cookie, HMAC-SHA256 with `DASHBOARD_SESSION_SECRET`, 7-day expiry, `SameSite=Lax`, `Secure` when `NODE_ENV=production`.
+- Signed httpOnly cookie, HMAC-SHA256 with `DASHBOARD_SESSION_SECRET`, 7-day expiry, `SameSite=Lax`, `Secure` when `NODE_ENV=production`. Logout revokes the token server-side (current process), so a captured token is rejected; the cookie itself is cleared.
 - Login throttled in memory (single instance).
 - No API key in the browser. The SPA calls same-origin `/dashboard/api` routes with the signed session cookie; the API key is for programmatic clients only.
 
