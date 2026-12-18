@@ -51,7 +51,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/messages.ts` — monitoring queries for the dashboard.
 - `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
-- `src/security/` — OAuth state, API key, Pub/Sub OIDC verification.
+- `src/security/` — OAuth state (one-time use, replay rejected), API key, Pub/Sub OIDC verification.
 - `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
 - `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production. Settings pages edit `runtime_config`; the Overview setup checklist reads `/dashboard/api/config`.
