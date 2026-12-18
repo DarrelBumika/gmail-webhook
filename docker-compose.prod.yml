@@ -18,9 +18,10 @@ x-app-env: &app-env
   DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
 
 x-app: &app
-  # Pulled from GHCR by .github/workflows/publish.yml. Build locally with:
+  # Pulled from GHCR by .github/workflows/pipeline.yml. Build locally with:
   # docker build -t ghcr.io/darrelbumika/gmail-webhook:local .
-  image: ${IMAGE_REPO:-ghcr.io/darrelbumika/gmail-webhook}:${IMAGE_TAG:-latest}
+  # IMAGE_TAG is required so deploys always pin a release tag or sha.
+  image: ${IMAGE_REPO:-ghcr.io/darrelbumika/gmail-webhook}:${IMAGE_TAG:?set IMAGE_TAG to a pinned release tag or sha-<short> in .env}
   restart: unless-stopped
   env_file:
     - .env
