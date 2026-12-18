@@ -184,7 +184,7 @@ Authentication:
 
 - Password from `DASHBOARD_PASSWORD`, compared with `timingSafeEqual`.
 - Signed httpOnly cookie, HMAC-SHA256 with `DASHBOARD_SESSION_SECRET`, 7-day expiry, `SameSite=Lax`, `Secure` when `NODE_ENV=production`.
-- Login throttled in memory (single instance).
+- Login and API-key auth failures throttled per client IP in Redis (15-minute window, shared across processes/restarts); `trust proxy` is `1` (one reverse-proxy hop).
 - No API key in the browser. The SPA calls same-origin `/dashboard/api` routes with the signed session cookie; the API key is for programmatic clients only.
 
 Pages:
@@ -283,6 +283,8 @@ Reverse proxy routing on `DOMAIN`:
 - `/dashboard*` → `127.0.0.1:3000` (API: static SPA, SPA fallback)
 - everything else → `127.0.0.1:3000` (JSON API)
 
+The API uses `trust proxy` = 1 and therefore expects exactly one reverse-proxy hop from the client; see the README for the required `X-Forwarded-For` handling with a CDN in front.
+
 ## 16. Migration notes
 
 Migrations are applied by `src/scripts/migrate.ts` (compiled to `dist/scripts/migrate.js`) before api/worker start. It records applied filenames in a `schema_migrations` table, runs each file in a transaction, and serializes concurrent runners with a Postgres advisory lock, so re-running it (including on every `up -d`) applies only new files and exits 0 when there is nothing to apply. `004_ai_discord.sql` must run before deploying the new pipeline:
@@ -318,7 +320,7 @@ The runner is idempotent and safe to run repeatedly; `docker compose -f docker-c
 | Discord rate limits or channel limits | Honor `retry_after`, split long content, cap chunks |
 | Webhook blocked by a CDN/WAF | No challenges in front of `/webhook/gmail`; documented in README |
 | Refresh tokens expire in Google Testing status | Reconnect from the dashboard |
-| Dashboard password brute force | Strong password requirement, timing-safe compare, in-memory throttle |
+| Dashboard password or API key brute force | Strong minimum secret lengths, timing-safe compare, Redis-backed per-IP throttle |
 | Legacy pending deliveries posted after switch | Migration marks them failed |
 | Dashboard and API share a domain | Reverse proxy path routing to the API; single cookie scope |
 | React build and image size | Vite production build bundled into the API image; no separate dashboard image |

@@ -12,7 +12,7 @@ import {
   resolveRuntime,
   type RuntimeRow,
 } from '../src/runtime-config';
-import { configEnv, jsonResponse, testConfig } from './support';
+import { configEnv, createMemoryThrottle, jsonResponse, testConfig } from './support';
 import type { Queues } from '../src/queues';
 import type { GmailGateway } from '../src/gmail/client';
 import type { LookupHost } from '../src/security/outbound';
@@ -149,6 +149,7 @@ function createAppWithRuntime(
     pubsubVerifier: { verify: vi.fn(async () => true) },
     logger: createLogger('silent', 'test'),
     stateKey,
+    throttle: createMemoryThrottle(),
     lookupHost,
   });
   return { app, db, state, runtime };

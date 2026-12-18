@@ -92,6 +92,29 @@ describe('loadConfig', () => {
     ).toThrow(/DASHBOARD_PASSWORD/);
   });
 
+  it('enforces stronger minimum lengths for auth secrets', () => {
+    expect(() => loadConfig({ ...baseEnv, API_KEY: 'a'.repeat(31) })).toThrow(
+      /API_KEY/,
+    );
+    expect(
+      loadConfig({ ...baseEnv, API_KEY: 'a'.repeat(32) }).API_KEY,
+    ).toHaveLength(32);
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_PASSWORD: 'a'.repeat(15) }),
+    ).toThrow(/DASHBOARD_PASSWORD/);
+    expect(
+      loadConfig({ ...baseEnv, DASHBOARD_PASSWORD: 'a'.repeat(16) })
+        .DASHBOARD_PASSWORD,
+    ).toHaveLength(16);
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_SESSION_SECRET: 'a'.repeat(31) }),
+    ).toThrow(/DASHBOARD_SESSION_SECRET/);
+    expect(
+      loadConfig({ ...baseEnv, DASHBOARD_SESSION_SECRET: 'a'.repeat(32) })
+        .DASHBOARD_SESSION_SECRET,
+    ).toHaveLength(32);
+  });
+
   it('leaves the dashboard login disabled when the credentials are unset', () => {
     const config = loadConfig({
       ...baseEnv,

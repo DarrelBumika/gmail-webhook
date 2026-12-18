@@ -11,6 +11,7 @@ import { createLogger } from './logger';
 import { createQueues, registerSchedules } from './queues';
 import { createRedis } from './redis';
 import { createPubSubVerifier } from './security/pubsub';
+import { createRedisThrottle } from './security/throttle';
 import { createAiClient } from './services/ai';
 import { createDiscordClient } from './services/discord';
 import { withTimeout } from './util';
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
   const ai = createAiClient(runtime);
   const discord = createDiscordClient(runtime);
   const pubsubVerifier = createPubSubVerifier(runtime);
+  const throttle = createRedisThrottle(redis);
 
   let server: Server | undefined;
   let workers: Worker[] = [];
@@ -54,6 +56,7 @@ async function main(): Promise<void> {
       pubsubVerifier,
       logger,
       stateKey,
+      throttle,
       healthCheck: async () => {
         await withTimeout(
           db.query('select 1'),

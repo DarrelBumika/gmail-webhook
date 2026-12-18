@@ -32,11 +32,7 @@ import {
   SESSION_MAX_AGE_SECONDS,
   verifySessionToken,
 } from './security/session';
-import {
-  clearFailures,
-  isThrottled,
-  recordFailure,
-} from './security/throttle';
+import type { ThrottleStore } from './security/throttle';
 import type { PubSubVerifier } from './security/pubsub';
 import type { LookupHost } from './security/outbound';
 import { retryDelivery } from './services/deliveries';
@@ -68,6 +64,7 @@ export interface AppDeps {
   pubsubVerifier: PubSubVerifier;
   logger: Logger;
   stateKey: Buffer;
+  throttle: ThrottleStore;
   healthCheck?: () => Promise<void>;
   lookupHost?: LookupHost;
 }
@@ -111,7 +108,7 @@ const aiTestBody = z.object({
 
 export function createApp(deps: AppDeps): Express {
   const app = express();
-  const auth = requireAuth(deps.config);
+  const auth = requireAuth(deps.config, deps.throttle);
   const ownerId = deps.config.DEFAULT_OWNER_ID;
 
   app.disable('x-powered-by');
@@ -245,14 +242,14 @@ export function createApp(deps: AppDeps): Express {
     return timingSafeEqual(digest(input), digest(expected));
   };
 
-  app.post('/dashboard/api/login', (req, res) => {
+  app.post('/dashboard/api/login', async (req, res) => {
     if (!dashboardPassword || !sessionSecret) {
       res.status(503).json({ error: 'not_configured' });
       return;
     }
 
-    const ip = req.ip ?? 'unknown';
-    if (isThrottled(ip)) {
+    const throttleKey = `login:${req.ip ?? 'unknown'}`;
+    if (await deps.throttle.isThrottled(throttleKey)) {
       res.status(429).json({ error: 'throttled' });
       return;
     }
@@ -261,12 +258,12 @@ export function createApp(deps: AppDeps): Express {
     const password = typeof body?.password === 'string' ? body.password : '';
 
     if (!passwordMatches(password, dashboardPassword)) {
-      recordFailure(ip);
+      await deps.throttle.recordFailure(throttleKey);
       res.status(401).json({ error: 'invalid_password' });
       return;
     }
 
-    clearFailures(ip);
+    await deps.throttle.clearFailures(throttleKey);
     res.cookie(
       SESSION_COOKIE_NAME,
       createSessionToken(sessionSecret, SESSION_MAX_AGE_SECONDS),
