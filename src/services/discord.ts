@@ -22,6 +22,18 @@ const API_BASE = 'https://discord.com/api/v10';
 const PERMANENT_STATUS = new Set([400, 401, 403, 404, 413, 422]);
 export const DISCORD_MESSAGE_LIMIT = 1900;
 
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// Never cut between a UTF-16 high and low surrogate.
+function trimToCodePoint(text: string, end: number): number {
+  if (end < text.length && isLowSurrogate(text.charCodeAt(end))) {
+    return Math.max(0, end - 1);
+  }
+  return end;
+}
+
 export function splitMessage(content: string, maxChunks: number): string[] {
   const text = content.trim();
   if (!text) return [];
@@ -35,6 +47,7 @@ export function splitMessage(content: string, maxChunks: number): string[] {
       cut = rest.lastIndexOf(' ', DISCORD_MESSAGE_LIMIT);
     }
     if (cut < DISCORD_MESSAGE_LIMIT * 0.6) cut = DISCORD_MESSAGE_LIMIT;
+    cut = trimToCodePoint(rest, cut);
 
     chunks.push(rest.slice(0, cut).trimEnd());
     rest = rest.slice(cut).trimStart();
@@ -45,11 +58,12 @@ export function splitMessage(content: string, maxChunks: number): string[] {
   const tail =
     rest.length <= DISCORD_MESSAGE_LIMIT
       ? rest
-      : `${rest.slice(0, DISCORD_MESSAGE_LIMIT - 1)}…`;
+      : `${rest.slice(0, trimToCodePoint(rest, DISCORD_MESSAGE_LIMIT - 1))}…`;
 
   if (chunks.length >= maxChunks) {
     const last = chunks[chunks.length - 1] ?? '';
-    chunks[chunks.length - 1] = `${last.slice(0, DISCORD_MESSAGE_LIMIT - 1)}…`;
+    const end = trimToCodePoint(last, DISCORD_MESSAGE_LIMIT - 1);
+    chunks[chunks.length - 1] = `${last.slice(0, end)}…`;
   } else {
     chunks.push(tail);
   }

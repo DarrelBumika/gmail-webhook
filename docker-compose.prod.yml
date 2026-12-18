@@ -22,6 +22,14 @@ x-app: &app
   # docker build -t ghcr.io/darrelbumika/gmail-webhook:local .
   # IMAGE_TAG is required so deploys always pin a release tag or sha.
   image: ${IMAGE_REPO:-ghcr.io/darrelbumika/gmail-webhook}:${IMAGE_TAG:?set IMAGE_TAG to a pinned release tag or sha-<short> in .env}
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp
+  mem_limit: 512m
   restart: unless-stopped
   env_file:
     - .env
@@ -37,7 +45,12 @@ x-app: &app
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    mem_limit: 1g
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-gmail_webhook}
@@ -55,7 +68,12 @@ services:
     logging: *logging
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
