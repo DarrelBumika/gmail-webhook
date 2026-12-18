@@ -254,7 +254,7 @@ The dashboard is a React + Vite single-page app in `dashboard/`. `npm run dev:da
 | Activity | Filter by status, inspect body/AI output/reason/error, retry a delivery |
 | Discord | Bot and channel status, send a test message |
 
-Authentication uses `DASHBOARD_PASSWORD` and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production). Login attempts are throttled in memory. The browser holds only that cookie and calls same-origin `/dashboard/api` routes; the API key never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
+Authentication uses `DASHBOARD_PASSWORD` and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production). Login attempts are throttled in memory. Logout also revokes the session token server-side, so a captured cookie no longer authenticates. The browser holds only that cookie and calls same-origin `/dashboard/api` routes; the API key never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
 
 ## Delivery reliability
 
