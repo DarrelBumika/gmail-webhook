@@ -82,6 +82,7 @@ export function configEnv(config: Config): NodeJS.ProcessEnv {
     DISCORD_TIMEOUT_MS: String(config.DISCORD_TIMEOUT_MS),
     DISCORD_MAX_CHUNKS: String(config.DISCORD_MAX_CHUNKS),
     DASHBOARD_URL: config.DASHBOARD_URL,
+    PUBLIC_BASE_URL: config.PUBLIC_BASE_URL,
     MESSAGE_BODY_MAX_CHARS: String(config.MESSAGE_BODY_MAX_CHARS),
   };
 }
