@@ -89,3 +89,16 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Match the surrounding structure and naming. There is no formatter, so keep the existing two-space, single-quote style.
 - Write comments only for non-obvious invariants, security decisions, and workarounds. Delete comments that restate the code, section banners, and narrative blocks.
 - Keep tests hermetic and user-visible behavior covered when changing the pipeline, config, or routes.
+
+## GitHub issue workflow
+
+When asked to check or fix a GitHub issue, follow this flow unless the user says otherwise:
+
+1. Read the issue first with `gh issue view <number> --json number,title,body,comments,labels` and use its acceptance criteria as the definition of done. For "check the issue" requests, verify each criterion against the current branches/PRs and report gaps without editing code.
+2. Start from up-to-date `development`: `git fetch origin`, then `git checkout development` and `git pull --ff-only origin development` (if local `development` has no upstream, pull `origin development` explicitly).
+3. Create a task branch `fix/<issue-number>-<short-slug>` (use `docs/` for docs-only changes).
+4. Leave unrelated working-tree changes untouched; stage only task files explicitly and never use `git add -A`.
+5. Implement the smallest change that satisfies the acceptance criteria, add hermetic tests for the user-visible behavior, and run `npm run check` (also `npm run check:dashboard` when the dashboard changes, or `npm run check:all` for both).
+6. Commit with a Conventional Commit message, for example `fix(logging): redact session cookies from logs`.
+7. Push with `git push -u origin <branch>` and open a PR against `development` using `gh pr create --base development --head <branch>`. The PR body must include a short summary, the verification run, and `Closes #<issue-number>` so merging closes the issue.
+8. Do not merge the PR or close the issue manually; leave that to review and the merge.
