@@ -2,6 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const MAX_AGE_MS = 10 * 60 * 1000;
 
+const usedStates = new Set<string>();
+
 interface OAuthStatePayload {
   ownerId: string;
   issuedAt: number;
@@ -55,6 +57,8 @@ export function verifyOAuthState(
   ) {
     throw new Error('expired OAuth state');
   }
+  if (usedStates.has(state)) throw new Error('OAuth state replay');
+  usedStates.add(state);
   return { ownerId: payload.ownerId };
 }
 
