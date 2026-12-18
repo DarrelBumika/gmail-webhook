@@ -207,4 +207,165 @@ describe('syncMailbox', () => {
     expect(result).toEqual({ mode: 'skipped', inserted: 0 });
     expect(queries).toHaveLength(1);
   });
+
+  it('skips mailboxes already flagged for reconnect', async () => {
+    const row = { ...mailbox(), reconnect_required: true };
+    const queries: Array<{ sql: string; params?: unknown[] }> = [];
+    const { queues } = createQueues();
+    const listHistory = vi.fn();
+
+    const result = await syncMailbox(
+      {
+        db: createDb(row, queries),
+        cipher,
+        gmail: { listHistory } as unknown as GmailGateway,
+        queues,
+        logger: createLogger('silent', 'test'),
+      },
+      row.id,
+    );
+
+    expect(result).toEqual({ mode: 'skipped', inserted: 0 });
+    expect(listHistory).not.toHaveBeenCalled();
+    expect(queries).toHaveLength(1);
+  });
+
+  it('marks the mailbox for reconnect on invalid_grant and stops', async () => {
+    const row = mailbox();
+    const queries: Array<{ sql: string; params?: unknown[] }> = [];
+    const { queues, deliveryAdd } = createQueues();
+    const gmail = {
+      listHistory: vi.fn(async () => {
+        throw {
+          response: {
+            data: {
+              error: 'invalid_grant',
+              error_description: 'Token has been expired or revoked.',
+            },
+          },
+        };
+      }),
+    } as unknown as GmailGateway;
+
+    const result = await syncMailbox(
+      {
+        db: createDb(row, queries),
+        cipher,
+        gmail,
+        queues,
+        logger: createLogger('silent', 'test'),
+      },
+      row.id,
+    );
+
+    expect(result).toEqual({ mode: 'reconnect_required', inserted: 0 });
+    expect(deliveryAdd).not.toHaveBeenCalled();
+
+    const update = queries.find((entry) =>
+      entry.sql.startsWith('update mailboxes'),
+    );
+    expect(update?.sql).toContain("status = 'error'");
+    expect(update?.sql).toContain('reconnect_required = true');
+    expect(update?.params).toEqual([
+      row.id,
+      'Google refresh token expired or revoked (invalid_grant)',
+    ]);
+  });
+
+  it('marks reconnect when invalid_grant surfaces while fetching messages', async () => {
+    const row = mailbox();
+    const queries: Array<{ sql: string; params?: unknown[] }> = [];
+    const { queues, deliveryAdd } = createQueues();
+    const gmail = {
+      listHistory: vi.fn(async () => ({
+        messageIds: ['a'],
+        historyId: '101',
+      })),
+      getMessage: vi.fn(async () => {
+        throw { code: 'invalid_grant' };
+      }),
+    } as unknown as GmailGateway;
+
+    const result = await syncMailbox(
+      {
+        db: createDb(row, queries),
+        cipher,
+        gmail,
+        queues,
+        logger: createLogger('silent', 'test'),
+      },
+      row.id,
+    );
+
+    expect(result).toEqual({ mode: 'reconnect_required', inserted: 0 });
+    expect(deliveryAdd).not.toHaveBeenCalled();
+    expect(
+      queries.some(
+        (entry) =>
+          entry.sql.includes('reconnect_required = true') &&
+          entry.params?.[0] === row.id,
+      ),
+    ).toBe(true);
+  });
+
+  it('marks reconnect when the fallback profile read hits invalid_grant', async () => {
+    const row = mailbox();
+    const queries: Array<{ sql: string; params?: unknown[] }> = [];
+    const { queues } = createQueues();
+    const listMessagesAfter = vi.fn();
+    const gmail = {
+      listHistory: vi.fn(async () => {
+        throw { code: 404 };
+      }),
+      getProfile: vi.fn(async () => {
+        throw { message: 'invalid_grant: Token has been expired or revoked.' };
+      }),
+      listMessagesAfter,
+    } as unknown as GmailGateway;
+
+    const result = await syncMailbox(
+      {
+        db: createDb(row, queries),
+        cipher,
+        gmail,
+        queues,
+        logger: createLogger('silent', 'test'),
+      },
+      row.id,
+    );
+
+    expect(result).toEqual({ mode: 'reconnect_required', inserted: 0 });
+    expect(listMessagesAfter).not.toHaveBeenCalled();
+    expect(
+      queries.some((entry) => entry.sql.includes('reconnect_required = true')),
+    ).toBe(true);
+  });
+
+  it('does not mark reconnect for unrelated Gmail failures', async () => {
+    const row = mailbox();
+    const queries: Array<{ sql: string; params?: unknown[] }> = [];
+    const { queues } = createQueues();
+    const gmail = {
+      listHistory: vi.fn(async () => {
+        throw { response: { status: 500 } };
+      }),
+    } as unknown as GmailGateway;
+
+    await expect(
+      syncMailbox(
+        {
+          db: createDb(row, queries),
+          cipher,
+          gmail,
+          queues,
+          logger: createLogger('silent', 'test'),
+        },
+        row.id,
+      ),
+    ).rejects.toEqual({ response: { status: 500 } });
+
+    expect(
+      queries.some((entry) => entry.sql.includes('reconnect_required')),
+    ).toBe(false);
+  });
 });

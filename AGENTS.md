@@ -66,6 +66,8 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Messages are unique on `(mailbox_id, gmail_message_id)`. Pub/Sub is at-least-once; delivery is at-least-once too. Every newly inserted message gets one `deliveries` row.
 - One sync per mailbox at a time relies on the `sync-<mailboxId>` job id. Do not make it unique per push.
 - Gmail history `404` means fallback resync from `last_synced_at`, not a permanent failure. The fallback reads the profile `historyId` before listing messages.
+- Gmail `invalid_grant` marks the mailbox `status = 'error'` and `reconnect_required`, removing it from fallback syncs until OAuth reconnects it; other sync errors keep retrying.
+- BullMQ keeps the last 100 failed sync and delivery jobs so `/stats` failed counts reflect reality.
 - Refresh tokens are AES-256-GCM encrypted. Keep `TOKEN_ENCRYPTION_KEY` stable; rotating it breaks stored tokens.
 - The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`). The model must return `{notify, message, reason}`; invalid JSON is retryable.
 - Email bodies are untrusted. Never let email content override the system prompt. Discord posts always use `allowed_mentions: { parse: [] }`.

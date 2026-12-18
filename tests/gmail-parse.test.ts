@@ -4,6 +4,7 @@ import {
   extractMessage,
   extractMessageMetadata,
   htmlToText,
+  isGmailInvalidGrant,
   isGmailNotFound,
 } from '../src/gmail/parse';
 
@@ -60,6 +61,25 @@ describe('isGmailNotFound', () => {
     expect(isGmailNotFound({ response: { status: 404 } })).toBe(true);
     expect(isGmailNotFound({ code: 500 })).toBe(false);
     expect(isGmailNotFound(null)).toBe(false);
+  });
+});
+
+describe('isGmailInvalidGrant', () => {
+  it('detects revoked or expired refresh tokens', () => {
+    expect(
+      isGmailInvalidGrant({
+        response: { data: { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' } },
+      }),
+    ).toBe(true);
+    expect(isGmailInvalidGrant({ code: 'invalid_grant' })).toBe(true);
+    expect(
+      isGmailInvalidGrant({ message: 'invalid_grant: Token has been expired or revoked.' }),
+    ).toBe(true);
+    expect(
+      isGmailInvalidGrant({ response: { data: { error: 'invalid_client' } } }),
+    ).toBe(false);
+    expect(isGmailInvalidGrant({ code: 500 })).toBe(false);
+    expect(isGmailInvalidGrant(null)).toBe(false);
   });
 });
 

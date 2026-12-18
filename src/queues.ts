@@ -60,7 +60,7 @@ export async function enqueueSync(
       attempts: 5,
       backoff: { type: 'exponential', delay: 30_000 },
       removeOnComplete: true,
-      removeOnFail: true,
+      removeOnFail: { count: 100 },
     },
   );
 }
@@ -79,7 +79,7 @@ export async function enqueueDelivery(
       attempts: 5,
       backoff: { type: 'custom', delay: 30_000 },
       removeOnComplete: true,
-      removeOnFail: true,
+      removeOnFail: { count: 100 },
     },
   );
 }
