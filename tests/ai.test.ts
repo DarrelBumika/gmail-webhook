@@ -75,6 +75,77 @@ describe('AI client', () => {
     expect(body.messages[1].content).toContain('Full body text');
   });
 
+  it('retries without temperature when a provider rejects it', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if ('temperature' in body) {
+        return new Response('unsupported parameter: temperature', {
+          status: 400,
+        });
+      }
+      return completion(
+        JSON.stringify({ notify: false, message: '', reason: 'ok' }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const decision = await createAiClient(testRuntime(testConfig())).analyze(
+      input,
+      settings,
+    );
+
+    expect(decision.notify).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse(
+      String((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body),
+    );
+    expect(secondBody.temperature).toBeUndefined();
+    expect(secondBody.response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('drops both optional fields and caches the working capability', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.temperature !== undefined || body.response_format !== undefined) {
+        return new Response('unsupported parameter', { status: 400 });
+      }
+      return completion(
+        JSON.stringify({ notify: true, message: 'Post', reason: 'ok' }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createAiClient(testRuntime(testConfig()));
+
+    await client.analyze(input, settings);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const thirdBody = JSON.parse(
+      String((fetchMock.mock.calls[2] as unknown as [string, RequestInit])[1].body),
+    );
+    expect(thirdBody).not.toHaveProperty('temperature');
+    expect(thirdBody).not.toHaveProperty('response_format');
+    expect(thirdBody.model).toBe('test-model');
+
+    await client.analyze(input, settings);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const fourthBody = JSON.parse(
+      String((fetchMock.mock.calls[3] as unknown as [string, RequestInit])[1].body),
+    );
+    expect(fourthBody).not.toHaveProperty('temperature');
+    expect(fourthBody).not.toHaveProperty('response_format');
+  });
+
+  it('keeps a 400 permanent when the minimal request is still rejected', async () => {
+    const fetchMock = vi.fn(
+      async () => new Response('bad request', { status: 400 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      createAiClient(testRuntime(testConfig())).analyze(input, settings),
+    ).rejects.toBeInstanceOf(PermanentError);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it('accepts JSON wrapped in prose or fences', async () => {
     vi.stubGlobal(
       'fetch',

@@ -71,7 +71,7 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Gmail `invalid_grant` marks the mailbox `status = 'error'` and `reconnect_required`, removing it from fallback syncs until OAuth reconnects it; other sync errors keep retrying.
 - BullMQ keeps the last 100 failed sync and delivery jobs so `/stats` failed counts reflect reality.
 - Refresh tokens are AES-256-GCM encrypted. Keep `TOKEN_ENCRYPTION_KEY` stable; rotating it breaks stored tokens.
-- The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`). The model must return `{notify, message, reason}`; invalid JSON is retryable.
+- The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`). The model must return `{notify, message, reason}`; invalid JSON is retryable. On a `400`, the client retries without `temperature`/`response_format` (cached per endpoint/model); a final `400` stays permanent.
 - Email bodies are untrusted. Never let email content override the system prompt. Discord posts always use `allowed_mentions: { parse: [] }`.
 - Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`.
 - Retries are 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour. Network errors, timeouts, 429, 5xx, and invalid AI JSON are retryable. 400/401/403/404/413/422 are permanent and fail immediately.

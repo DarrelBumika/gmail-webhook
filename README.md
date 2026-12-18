@@ -196,7 +196,7 @@ Any endpoint that implements `POST /chat/completions` works. Set the base URL wi
 | Ollama (host) | `http://localhost:11434/v1` |
 | Ollama (from Docker) | `http://host.docker.internal:11434/v1` |
 
-The provider must honor `response_format: { "type": "json_object" }`. If a provider ignores it, the parser also accepts JSON wrapped in prose or a fenced block.
+The provider should honor `response_format: { "type": "json_object" }`. If a provider ignores it, the parser also accepts JSON wrapped in prose or a fenced block. When a provider rejects `temperature` or `response_format` with a `400`, the client retries without those optional fields and remembers the working shape for that endpoint/model; a final `400` remains permanent and invalid AI JSON stays retryable.
 
 ## Discord bot
 
