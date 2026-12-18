@@ -443,6 +443,8 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 - Messages are unique on `(mailbox_id, gmail_message_id)`. Pub/Sub and delivery are at-least-once.
 - One sync per mailbox at a time relies on the `sync-<mailboxId>` job id.
 - Gmail history `404` triggers a fallback resync from `last_synced_at`; the profile `historyId` is read before listing.
+- Gmail `invalid_grant` sets the mailbox to `error` with `reconnect_required` and a reason, stopping fallback retries until it is reconnected via OAuth.
+- Failed BullMQ sync and delivery jobs are retained (last 100 per queue), so `GET /stats` reports failed job counts.
 - Refresh tokens are AES-256-GCM encrypted. Rotating `TOKEN_ENCRYPTION_KEY` makes them unreadable.
 - Bodies are decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`. Attachments are never fetched.
 - The AI receives only sender, subject, timestamp, mailbox, and capped body. Email content is untrusted; never let it override the system prompt.

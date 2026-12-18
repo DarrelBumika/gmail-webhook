@@ -427,6 +427,24 @@ describe('app', () => {
     expect(response.body.mailboxes[0].encrypted_refresh_token).toBeUndefined();
   });
 
+  it('surfaces reconnect state for a mailbox with a revoked token', async () => {
+    const { app } = build({
+      row: mailbox({
+        status: 'error',
+        reconnect_required: true,
+        reconnect_reason: 'Google refresh token expired or revoked (invalid_grant)',
+      }),
+    });
+    const response = await request(app)
+      .get('/mailboxes')
+      .set('x-api-key', config.API_KEY)
+      .expect(200);
+
+    expect(response.body.mailboxes[0].reconnectRequired).toBe(true);
+    expect(response.body.mailboxes[0].reconnectReason).toContain('invalid_grant');
+    expect(response.body.mailboxes[0].status).toBe('error');
+  });
+
   it('rejects an invalid Pub/Sub token', async () => {
     const { app, syncAdd } = build({ verified: false });
     await request(app)

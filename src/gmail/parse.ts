@@ -226,3 +226,22 @@ export function isGmailNotFound(error: unknown): boolean {
     candidate.response?.status === 404
   );
 }
+
+/**
+ * A revoked or expired refresh token. Google reports it as a 400 whose body has
+ * `error: 'invalid_grant'`; gaxios surfaces the same text in the message.
+ */
+export function isGmailInvalidGrant(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    code?: unknown;
+    message?: unknown;
+    response?: { data?: { error?: unknown } };
+  };
+  if (candidate.response?.data?.error === 'invalid_grant') return true;
+  return (
+    candidate.code === 'invalid_grant' ||
+    (typeof candidate.message === 'string' &&
+      candidate.message.includes('invalid_grant'))
+  );
+}

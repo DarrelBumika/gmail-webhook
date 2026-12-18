@@ -70,6 +70,12 @@ export function MailboxesPage() {
 
       {flash ? <Banner kind="ok">{flash}</Banner> : null}
       {error ? <Banner kind="error">{error}</Banner> : null}
+      {mailboxes?.some((mailbox) => mailbox.reconnectRequired) ? (
+        <Banner kind="error">
+          One or more mailboxes lost Gmail access. Use “Connect Gmail” to grant
+          access again.
+        </Banner>
+      ) : null}
 
       <div className="section">
         {mailboxes ? (
@@ -93,7 +99,18 @@ export function MailboxesPage() {
                   {mailboxes.map((mailbox) => (
                     <tr key={mailbox.id}>
                       <td>{mailbox.email}</td>
-                      <td className="muted small">{mailbox.status}</td>
+                      <td className="muted small">
+                        {mailbox.reconnectRequired ? (
+                          <div>
+                            <strong>reconnect required</strong>
+                            {mailbox.reconnectReason ? (
+                              <div>{mailbox.reconnectReason}</div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          mailbox.status
+                        )}
+                      </td>
                       <td className="muted small">
                         {formatDate(mailbox.watchExpiresAt)}
                       </td>

@@ -62,6 +62,8 @@ export interface Mailbox {
   watchExpiresAt: string;
   lastSyncedAt: string | null;
   createdAt: string;
+  reconnectRequired: boolean;
+  reconnectReason: string | null;
 }
 
 export interface MailboxList {

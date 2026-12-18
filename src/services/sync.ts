@@ -1,7 +1,7 @@
 import type { Db } from '../db';
 import type { TokenCipher } from '../crypto';
 import type { GmailGateway } from '../gmail/client';
-import { isGmailNotFound } from '../gmail/parse';
+import { isGmailInvalidGrant, isGmailNotFound } from '../gmail/parse';
 import type { Logger } from '../logger';
 import { enqueueDelivery, type Queues } from '../queues';
 import { mapWithConcurrency } from '../util';
@@ -16,18 +16,25 @@ export interface SyncDeps {
 }
 
 export interface SyncResult {
-  mode: 'history' | 'fallback' | 'skipped';
+  mode: 'history' | 'fallback' | 'skipped' | 'reconnect_required';
   inserted: number;
 }
 
 const MESSAGE_FETCH_CONCURRENCY = 5;
+
+const RECONNECT_REASON =
+  'Google refresh token expired or revoked (invalid_grant)';
 
 export async function syncMailbox(
   deps: SyncDeps,
   mailboxId: string,
 ): Promise<SyncResult> {
   const mailbox = await getMailboxByIdAnyOwner(deps.db, mailboxId);
-  if (!mailbox || mailbox.status !== 'active') {
+  if (
+    !mailbox ||
+    mailbox.status !== 'active' ||
+    mailbox.reconnect_required
+  ) {
     return { mode: 'skipped', inserted: 0 };
   }
 
@@ -42,6 +49,20 @@ export async function syncMailbox(
     throw error;
   }
 
+  try {
+    return await runSync(deps, mailbox, refreshToken);
+  } catch (error) {
+    if (!isGmailInvalidGrant(error)) throw error;
+    await markReconnectRequired(deps, mailbox, error);
+    return { mode: 'reconnect_required', inserted: 0 };
+  }
+}
+
+async function runSync(
+  deps: SyncDeps,
+  mailbox: MailboxRow,
+  refreshToken: string,
+): Promise<SyncResult> {
   let messageIds: string[];
   let nextHistoryId: string;
   let mode: 'history' | 'fallback';
@@ -59,7 +80,7 @@ export async function syncMailbox(
     if (!isGmailNotFound(error)) throw error;
 
     deps.logger.warn(
-      { mailboxId, historyId: mailbox.history_id },
+      { mailboxId: mailbox.id, historyId: mailbox.history_id },
       'history id is stale; resyncing from last successful sync',
     );
     const fallback = await collectFallback(
@@ -92,7 +113,7 @@ export async function syncMailbox(
 
   deps.logger.info(
     {
-      mailboxId,
+      mailboxId: mailbox.id,
       mode,
       discovered: messageIds.length,
       inserted: stored.inserted,
@@ -102,6 +123,28 @@ export async function syncMailbox(
   );
 
   return { mode, inserted: stored.inserted };
+}
+
+async function markReconnectRequired(
+  deps: SyncDeps,
+  mailbox: MailboxRow,
+  error: unknown,
+): Promise<void> {
+  deps.logger.warn(
+    { err: error, mailboxId: mailbox.id, email: mailbox.email },
+    'refresh token is invalid; mailbox needs reconnect',
+  );
+  // status = 'error' also removes the mailbox from the fallback sweep, so a
+  // revoked token is not retried every 15 minutes.
+  await deps.db.query(
+    `update mailboxes
+        set status = 'error',
+            reconnect_required = true,
+            reconnect_reason = $2,
+            updated_at = now()
+      where id = $1`,
+    [mailbox.id, RECONNECT_REASON],
+  );
 }
 
 async function collectHistory(
