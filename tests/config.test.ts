@@ -9,6 +9,7 @@ describe('loadConfig', () => {
     expect(config.PROCESS_ROLE).toBe('all');
     expect(config.AI_BASE_URL).toBe('https://api.openai.com/v1');
     expect(config.DISCORD_MAX_CHUNKS).toBe(3);
+    expect(config.AI_DAILY_CAP).toBe(200);
     expect(config.DASHBOARD_URL).toBeUndefined();
   });
 

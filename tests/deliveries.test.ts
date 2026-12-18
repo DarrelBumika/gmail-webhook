@@ -5,7 +5,8 @@ import { PermanentError, RetryableError } from '../src/errors';
 import { createLogger } from '../src/logger';
 import { deliveryBackoff } from '../src/queues';
 import type { AiClient } from '../src/services/ai';
-import { deliverDelivery } from '../src/services/deliveries';
+import type { AiBudgetStore } from '../src/services/ai-budget';
+import { BULK_MAIL_REASON, deliverDelivery } from '../src/services/deliveries';
 import type { DiscordClient } from '../src/services/discord';
 import type { Settings } from '../src/services/settings';
 import { testConfig, testRuntime } from './support';
@@ -22,6 +23,7 @@ interface DeliveryRow {
   subject: string;
   received_at: Date;
   body_text: string;
+  is_bulk: boolean;
   mailbox_email: string;
 }
 
@@ -44,8 +46,16 @@ function deliveryRow(overrides: Partial<DeliveryRow> = {}): DeliveryRow {
     subject: 'Hello',
     received_at: new Date('2026-01-01T00:00:00Z'),
     body_text: 'Full body text',
+    is_bulk: false,
     mailbox_email: 'user@example.com',
     ...overrides,
+  };
+}
+
+function createBudget(): AiBudgetStore {
+  return {
+    consume: vi.fn(async () => ({ allowed: true, used: 1 })),
+    usedToday: vi.fn(async () => 1),
   };
 }
 
@@ -96,7 +106,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -132,7 +142,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -151,7 +161,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -174,7 +184,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -191,7 +201,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings: { ...settings, enabled: false }, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings: { ...settings, enabled: false }, runtime },
       'delivery-1',
       1,
       5,
@@ -210,7 +220,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -235,7 +245,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai: createAi(), discord, settings, runtime },
+        { db, logger, ai: createAi(), aiBudget: createBudget(), discord, settings, runtime },
         'delivery-1',
         1,
         5,
@@ -256,7 +266,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai, discord: createDiscord(), settings, runtime },
+        { db, logger, ai, aiBudget: createBudget(), discord: createDiscord(), settings, runtime },
         'delivery-1',
         1,
         5,
@@ -280,7 +290,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai: createAi(), discord, settings, runtime },
+        { db, logger, ai: createAi(), aiBudget: createBudget(), discord, settings, runtime },
         'delivery-1',
         1,
         5,
@@ -300,7 +310,7 @@ describe('deliverDelivery', () => {
 
     await expect(
       deliverDelivery(
-        { db, logger, ai, discord: createDiscord(), settings, runtime },
+        { db, logger, ai, aiBudget: createBudget(), discord: createDiscord(), settings, runtime },
         'delivery-1',
         5,
         5,
@@ -320,7 +330,7 @@ describe('deliverDelivery', () => {
     const discord = createDiscord();
 
     await deliverDelivery(
-      { db, logger, ai, discord, settings, runtime },
+      { db, logger, ai, aiBudget: createBudget(), discord, settings, runtime },
       'delivery-1',
       1,
       5,
@@ -329,6 +339,54 @@ describe('deliverDelivery', () => {
     expect(ai.analyze).not.toHaveBeenCalled();
     expect(discord.post).not.toHaveBeenCalled();
     expect(updates).toHaveLength(0);
+  });
+
+  it('skips bulk mail without calling the AI or spending budget', async () => {
+    const { db, updates } = createDb(deliveryRow({ is_bulk: true }));
+    const ai = createAi();
+    const budget = createBudget();
+    const discord = createDiscord();
+
+    await deliverDelivery(
+      { db, logger, ai, aiBudget: budget, discord, settings, runtime },
+      'delivery-1',
+      1,
+      5,
+    );
+
+    expect(ai.analyze).not.toHaveBeenCalled();
+    expect(budget.consume).not.toHaveBeenCalled();
+    expect(discord.post).not.toHaveBeenCalled();
+    const skipped = updates.find((entry) => entry.sql.includes("status = 'skipped'"));
+    expect(skipped?.params?.[1]).toBe(BULK_MAIL_REASON);
+    expect(skipped?.params?.[2]).toBe(1);
+  });
+
+  it('defers a delivery until the next UTC day when the daily AI cap is reached', async () => {
+    const { db, updates } = createDb(deliveryRow());
+    const ai = createAi();
+    const discord = createDiscord();
+    const budget: AiBudgetStore = {
+      consume: vi.fn(async () => ({ allowed: false, used: 200 })),
+      usedToday: vi.fn(async () => 200),
+    };
+
+    await deliverDelivery(
+      { db, logger, ai, aiBudget: budget, discord, settings, runtime },
+      'delivery-1',
+      1,
+      5,
+    );
+
+    expect(ai.analyze).not.toHaveBeenCalled();
+    expect(discord.post).not.toHaveBeenCalled();
+    const deferred = updates.find((entry) =>
+      entry.sql.includes('last_error = $2'),
+    );
+    expect(deferred?.params?.[1]).toBe('daily AI budget reached (200/200)');
+    expect(deferred?.params?.[2]).toBeInstanceOf(Date);
+    expect((deferred?.params?.[2] as Date).getUTCHours()).toBe(0);
+    expect(deferred?.params?.[2]).not.toEqual(new Date());
   });
 });
 

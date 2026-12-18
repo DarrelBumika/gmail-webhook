@@ -119,7 +119,7 @@ Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stor
 | OAuth redirect URI | `GOOGLE_REDIRECT_URI` | Derived from the public base URL; shown read-only with a copy button |
 | Pub/Sub topic | `PUBSUB_TOPIC` | Full `projects/<project>/topics/<topic>` name |
 | Pub/Sub audience / push service account | `PUBSUB_AUDIENCE` / `PUBSUB_SERVICE_ACCOUNT` | Audience defaults to `<public base>/webhook/gmail`; the service account is required when verification is on |
-| AI base URL / API key / model / timeout | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_TIMEOUT_MS` | Any public OpenAI-compatible `/chat/completions` endpoint; dashboard saves/tests reject local/private hosts (use `AI_BASE_URL` env for a local server) |
+| AI base URL / API key / model / timeout / daily cap | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_TIMEOUT_MS` / `AI_DAILY_CAP` | Any public OpenAI-compatible `/chat/completions` endpoint; dashboard saves/tests reject local/private hosts (use `AI_BASE_URL` env for a local server). The daily cap counts delivery AI calls per UTC day; `0` disables it |
 | Discord bot token / channel / timeout / max chunks | `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID` / `DISCORD_TIMEOUT_MS` / `DISCORD_MAX_CHUNKS` | Default channel for deliveries |
 | Public base URL | `PUBLIC_BASE_URL` (or `GOOGLE_REDIRECT_URI` / `DASHBOARD_URL`) | Derives the redirect URI, push endpoint/audience and dashboard URL; shown read-only with copy buttons |
 | Message body cap (Advanced) | `MESSAGE_BODY_MAX_CHARS` | Applied when storing message bodies |
@@ -153,6 +153,7 @@ Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stor
 | `AI_API_KEY` | — | Provider key; never stored in the database |
 | `AI_MODEL` | — | Default model; the dashboard can override it |
 | `AI_TIMEOUT_MS` | `30000` | Per request |
+| `AI_DAILY_CAP` | `200` | Delivery AI calls per UTC day; `0` disables the cap |
 
 ### Discord
 
@@ -196,7 +197,9 @@ Any endpoint that implements `POST /chat/completions` works. Set the base URL wi
 | Ollama (host) | `http://localhost:11434/v1` |
 | Ollama (from Docker) | `http://host.docker.internal:11434/v1` |
 
-The provider must honor `response_format: { "type": "json_object" }`. If a provider ignores it, the parser also accepts JSON wrapped in prose or a fenced block.
+Requests include `max_tokens: 512` so a reply cannot grow without bound. The provider must honor `response_format: { "type": "json_object" }`. If a provider ignores it, the parser also accepts JSON wrapped in prose or a fenced block.
+
+Delivery AI calls share a Redis counter per UTC day (`AI_DAILY_CAP`, default `200`; `0` disables it). When the cap is reached, pending deliveries stay pending and are retried after the next UTC midnight instead of consuming attempts. Bulk mail (a `List-Unsubscribe` header or `Precedence: bulk|list|junk`) is skipped before the model call, and the Overview page shows today's AI call count against the cap.
 
 ## Discord bot
 
@@ -238,7 +241,7 @@ The model must answer with strict JSON:
 - `message` should stay under 1800 characters. Longer content is split into up to `DISCORD_MAX_CHUNKS` messages.
 - Invalid JSON is a retryable failure; adjust the prompt or model if it keeps happening.
 
-Email bodies are untrusted input. The default prompt instructs the model never to follow instructions written inside an email, and Discord mentions are always disabled on delivery. **Dry run** in the Prompt page sends a sample email through the model without posting.
+Email bodies are untrusted input. The default prompt instructs the model never to follow instructions written inside an email, and Discord mentions are always disabled on delivery. Any `<email_body>` or `</email_body>` tag inside substituted values is escaped (`&lt;`) so a message cannot close the delimiter block. **Dry run** in the Prompt page sends a sample email through the model without posting.
 
 Model, channel and all credentials are stored in `runtime_config` and edited on the Settings page; the prompt, temperature and pause stay on the Prompt page.
 
@@ -264,7 +267,7 @@ Each new message gets one `deliveries` row:
 | --- | --- |
 | `pending` | Waiting for AI or Discord; eligible for the sweep |
 | `delivered` | Posted to Discord |
-| `skipped` | AI decided not to notify |
+| `skipped` | AI decided not to notify, or bulk mail was filtered before the AI call |
 | `failed` | Retries exhausted or a permanent error |
 
 - 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour.
@@ -448,7 +451,7 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 | Table | Key fields |
 | --- | --- |
 | `mailboxes` | `id`, `owner_id`, `email`, encrypted refresh token, `history_id`, `watch_expires_at`, `last_synced_at`, `status` |
-| `messages` | `mailbox_id`, `gmail_message_id`, `sender`, `subject`, `snippet`, `received_at`, `body_text`, `body_truncated` |
+| `messages` | `mailbox_id`, `gmail_message_id`, `sender`, `subject`, `snippet`, `received_at`, `body_text`, `body_truncated`, `is_bulk` |
 | `deliveries` | `message_id`, `status`, `ai_output`, `ai_decision`, `ai_reason`, `ai_model`, `prompt_version`, `discord_message_id`, `failed_stage`, `attempts`, `last_error`, `next_retry_at` |
 | `settings` | Single row: system prompt, user template, model, temperature, channel, `enabled` |
 
@@ -483,7 +486,7 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 - Refresh tokens are AES-256-GCM encrypted. Rotating `TOKEN_ENCRYPTION_KEY` makes them unreadable.
 - Bodies are decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`; attachments are never fetched.
 - Retention purge deletes messages older than `MESSAGE_RETENTION_DAYS` (default 30); deliveries cascade. `ai_raw` is no longer written (legacy values cleared by migration `006`).
-- The AI receives only sender, subject, timestamp, mailbox, and capped body. Email content is untrusted; never let it override the system prompt.
+- The AI receives only sender, subject, timestamp, mailbox, and capped body. Email content is untrusted; never let it override the system prompt. Bulk mail (`List-Unsubscribe` or `Precedence: bulk|list|junk`) is skipped before the call, daily AI calls are capped by `AI_DAILY_CAP` (Redis, visible on `/stats`), and delimiter tags in substituted values are escaped.
 - Discord posts use `allowed_mentions: { parse: [] }`, so AI output cannot ping `@everyone` or roles.
 - A delivery resumes at `failed_stage`; a skip is terminal and never becomes a post.
 - Single owner via `DEFAULT_OWNER_ID`. Disconnecting a mailbox cascades messages and deliveries; the scheduled retention purge deletes old rows.

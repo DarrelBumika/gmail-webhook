@@ -22,6 +22,7 @@ interface Drafts {
   clearAiApiKey: boolean;
   aiModel: string;
   aiTimeoutMs: string;
+  aiDailyCap: string;
   discordBotToken: string;
   clearDiscordBotToken: boolean;
   discordChannelId: string;
@@ -43,6 +44,7 @@ const emptyDrafts = (): Drafts => ({
   clearAiApiKey: false,
   aiModel: '',
   aiTimeoutMs: '',
+  aiDailyCap: '',
   discordBotToken: '',
   clearDiscordBotToken: false,
   discordChannelId: '',
@@ -65,6 +67,7 @@ function draftsFromConfig(config: ConfigView): Drafts {
     clearAiApiKey: false,
     aiModel: config.sections.ai.model.value ?? '',
     aiTimeoutMs: String(config.sections.ai.timeoutMs.value),
+    aiDailyCap: String(config.sections.ai.dailyCap.value),
     discordBotToken: '',
     clearDiscordBotToken: false,
     discordChannelId: config.sections.discord.channelId.value ?? '',
@@ -279,6 +282,7 @@ export function SettingsPage() {
       if (drafts.clearAiApiKey) patch.clearAiApiKey = true;
       if (drafts.aiModel) patch.aiModel = drafts.aiModel;
       if (drafts.aiTimeoutMs) patch.aiTimeoutMs = Number(drafts.aiTimeoutMs);
+      if (drafts.aiDailyCap) patch.aiDailyCap = Number(drafts.aiDailyCap);
     }
     if (section === 'discord') {
       if (drafts.discordBotToken) patch.discordBotToken = drafts.discordBotToken;
@@ -564,6 +568,16 @@ export function SettingsPage() {
                 step={1000}
               />
             </div>
+            <NumberField
+              id="aiDailyCap"
+              label="Daily AI call cap"
+              value={drafts.aiDailyCap}
+              onChange={(value) => update('aiDailyCap', value)}
+              min={0}
+              max={100000}
+              step={1}
+              hint="Maximum delivery AI calls per UTC day. 0 disables the cap."
+            />
             <div className="actions">
               <button className="button" type="submit" disabled={busy}>
                 {busy ? 'Saving…' : 'Save AI provider'}
