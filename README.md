@@ -262,11 +262,11 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 
 ### Releases and registry
 
-`.github/workflows/publish.yml` gates every image behind a `test` job (`npm ci` for the backend and dashboard, `npm run check:all`, `npm audit --omit=dev` for both packages) before the `build` job can run or push. It builds a multi-arch image (`linux/amd64`, `linux/arm64`) on pushes to `main` and on `v*` tags and pushes immutable tags to GHCR:
+`.github/workflows/pipeline.yml` gates the image behind parallel `backend`, `dashboard` and `migrations` jobs. They run `npm run typecheck`, `npm test`, `npm audit --omit=dev` and `npm run build`; the dashboard typecheck, audit and build; and migrations against an empty Postgres 16, and the `image` job needs all three. It only pushes to GHCR on `main`, `v*` tags and `workflow_dispatch`, so a branch build never publishes. It builds a multi-arch image (`linux/amd64`, `linux/arm64`) with immutable tags:
 
 | Tag | When |
 | --- | --- |
-| `sha-<short>` | every push to `main` or a `v*` tag |
+| `sha-<short>` | every push to `main`, a `v*` tag or manual run |
 | `v1.2.3`, `1.2.3`, `1.2` | git tag `v1.2.3` |
 
 `latest` is not published. Deploy a version by setting `IMAGE_TAG` in `.env` to an existing release tag or `sha-<short>`, for example `IMAGE_TAG=1.2.3` or `IMAGE_TAG=sha-abc1234`; compose refuses to start without `IMAGE_TAG`:
@@ -359,7 +359,7 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from `PUBLIC_BASE_URL` (environment or dashboard), falling back to the Google redirect URI or `DASHBOARD_URL`. Edit `x-app-env`, not per-service copies.
 - Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. `IMAGE_TAG` is required: pin it to an immutable release tag or commit sha; `latest` is not published.
-- The publish workflow runs `check:all` and `npm audit --omit=dev` (backend and dashboard) before building; actions are SHA-pinned and Dependabot keeps npm (root and dashboard), Docker, and Actions dependencies updated.
+- The pipeline workflow audits both packages (`npm audit --omit=dev` and `npm --prefix dashboard audit --omit=dev`) before image publishing; actions are SHA-pinned and Dependabot keeps npm (root and dashboard), Docker, and Actions dependencies updated.
 - Migrations run automatically as the one-shot `migrate` service before api/worker on every `up -d`; it is idempotent and exits 0 when there is nothing to apply. If it fails, api and worker do not start, so check `docker compose -f docker-compose.prod.yml logs migrate`. To run them by hand (debugging), use `docker compose -f docker-compose.prod.yml run --rm migrate`.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
 - If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API already joins it.
