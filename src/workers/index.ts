@@ -19,6 +19,7 @@ import { deliverDelivery, enqueueDueDeliveries } from '../services/deliveries';
 import type { DiscordClient } from '../services/discord';
 import { listActiveMailboxIds } from '../services/mailboxes';
 import { readSettings } from '../services/settings';
+import { purgeExpiredMessages } from '../services/retention';
 import { syncMailbox } from '../services/sync';
 import { renewWatches } from '../services/watch';
 
@@ -122,6 +123,18 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
             logger: deps.logger,
           });
           deps.logger.info({ enqueued }, 'delivery sweep complete');
+          break;
+        }
+        case 'retention-purge': {
+          const result = await purgeExpiredMessages(
+            { db: deps.db, logger: deps.logger },
+            deps.config.MESSAGE_RETENTION_DAYS,
+          );
+          if (result.messagesDeleted > 0) {
+            deps.logger.info(result, 'retention purge complete');
+          } else {
+            deps.logger.debug(result, 'retention purge complete');
+          }
           break;
         }
       }

@@ -59,7 +59,7 @@ Components:
 | Express API | Pub/Sub verification, OAuth, webhook ack, JSON API for the dashboard |
 | Sync worker | Gmail history/fallback sync, body extraction, message and delivery persistence |
 | Delivery worker | AI analysis, skip decision, Discord post, retries, sweep |
-| Scheduler | Watch renewal, fallback sync, pending-delivery sweep |
+| Scheduler | Watch renewal, fallback sync, pending-delivery sweep, retention purge |
 | React/Vite dashboard | Session login, prompt editing, monitoring, mailbox and Discord management |
 | Postgres | Mailboxes, messages, deliveries, settings |
 | Redis/BullMQ | Durable jobs and concurrency control |
@@ -74,6 +74,7 @@ Components:
 | `src/services/ai.ts` | Prompt rendering, OpenAI-compatible request, JSON validation |
 | `src/services/discord.ts` | Bot-token REST delivery, chunking, rate-limit handling |
 | `src/services/deliveries.ts` | Pipeline state machine, retry, manual retry, sweep |
+| `src/services/retention.ts` | Age-based purge of messages and cascaded deliveries |
 | `src/services/settings.ts` | Singleton settings read/update with defaults |
 | `src/services/messages.ts` | Monitoring queries |
 | `src/services/mailboxes.ts`, `src/services/watch.ts` | Mailbox lifecycle and watch renewal |
@@ -81,6 +82,7 @@ Components:
 | `src/security/` | OAuth state, API key, Pub/Sub OIDC verification |
 | `dashboard/` | React + Vite single-page app, built to `dist/` and served by the API under `/dashboard` |
 | `migrations/004_ai_discord.sql` | AI/Discord columns, settings table, statuses, legacy guard |
+| `migrations/006_retention.sql` | Retention index; clears legacy `ai_raw` copies |
 | `tests/` | Hermetic Vitest suite |
 
 Removed by this spec: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and all Hermes/Railway/Dokploy configuration.
@@ -104,7 +106,7 @@ Removed by this spec: `src/services/hermes.ts`, `src/security/hermesSignature.ts
 | `ai_decision` | text | `notify` or `skip` |
 | `ai_reason` | text | Model's explanation |
 | `ai_model` | text | Model used |
-| `ai_raw` | jsonb | Validated response for debugging |
+| `ai_raw` | jsonb | Legacy, no longer written; migration `006` clears existing values |
 | `prompt_version` | integer | Settings version used |
 | `discord_message_id` | text | First posted message |
 | `failed_stage` | text | `ai` or `discord` |
@@ -218,6 +220,7 @@ OAuth connect flow: the dashboard links to the API's `/auth/google`; the browser
 | FR14 | Manage Discord | Must | Status check, channel change, enable toggle, test message |
 | FR15 | Pause the pipeline | Should | Disabling stops delivery work while messages keep syncing |
 | FR16 | Deploy locally and with Docker | Must | Documented commands work on a clean host; no other deployment path exists |
+| FR17 | Purge expired mail data | Must | Scheduled worker job deletes messages and cascaded deliveries older than `MESSAGE_RETENTION_DAYS` (default 30); `0` disables |
 
 ## 12. Non-functional requirements
 
@@ -225,7 +228,7 @@ OAuth connect flow: the dashboard links to the API's `/auth/google`; the browser
 - **Performance:** push ack under 2 seconds; AI and Discord run outside the request path.
 - **Reliability:** jobs survive restarts; one sync per mailbox; pending deliveries are swept; legacy pending rows are neutralized by migration.
 - **Observability:** structured logs for pushes, sync errors, AI failures, Discord failures, retries, and watch expiry; counts in the dashboard.
-- **Privacy:** store only what the prompt needs; disconnect cascades messages and deliveries; no retention job in v2.
+- **Privacy:** store only what the prompt needs; cap bodies; `ai_raw` is no longer written and legacy values are cleared; a scheduled retention purge deletes messages and cascaded deliveries after `MESSAGE_RETENTION_DAYS` (default 30, `0` disables); disconnect cascades messages and deliveries. The README documents the data flow and retention.
 - **Maintainability:** no linter by design; `npm run check` and `npm run check:dashboard` are the gates; comments explain non-obvious invariants only.
 
 ## 13. API
@@ -262,7 +265,7 @@ Discord (env fallback; the dashboard wins): `DISCORD_BOT_TOKEN`, `DISCORD_CHANNE
 
 Dashboard: `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET`, `DASHBOARD_URL`.
 
-Pipeline: `SYNC_CONCURRENCY`, `DELIVERY_CONCURRENCY`, `MESSAGE_BODY_MAX_CHARS`, `WATCH_RENEW_CRON`, `FALLBACK_SYNC_CRON`, `DELIVERY_SWEEP_CRON`.
+Pipeline: `SYNC_CONCURRENCY`, `DELIVERY_CONCURRENCY`, `MESSAGE_BODY_MAX_CHARS`, `MESSAGE_RETENTION_DAYS`, `WATCH_RENEW_CRON`, `FALLBACK_SYNC_CRON`, `DELIVERY_SWEEP_CRON`, `RETENTION_PURGE_CRON`.
 
 Defaults and descriptions are in [README.md](README.md#configuration).
 
@@ -322,11 +325,11 @@ The runner is idempotent and safe to run repeatedly; `docker compose -f docker-c
 
 ## 19. Out of scope and open questions
 
-Out of scope: attachments, raw MIME, mail sending, Discord slash commands/DMs, multi-user, per-mailbox channels, prompt profiles, digest schedules, retention jobs, Google verification for public launch.
+Out of scope: attachments, raw MIME, mail sending, Discord slash commands/DMs, multi-user, per-mailbox channels, prompt profiles, digest schedules, per-sender/label allowlists, Google verification for public launch.
 
 Open questions:
 
-- [ ] Is a retention policy needed later, or is manual disconnect enough?
+- [x] Is a retention policy needed later, or is manual disconnect enough? Answered: scheduled retention purge removes messages and deliveries older than `MESSAGE_RETENTION_DAYS` (default 30).
 - [ ] Should multiple named prompts be selectable per mailbox?
 - [ ] Should the bot support slash commands for querying recent deliveries?
 - [ ] Which AI model and provider will be the default in production?

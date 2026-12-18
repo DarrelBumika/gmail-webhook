@@ -20,6 +20,37 @@ Gmail Pub/Sub push
 - Delivery is at-least-once. Every message ends as `delivered`, `skipped`, or `failed` and appears in Activity.
 - A 15-minute fallback sync and delivery sweep recover from missed pushes and provider outages.
 - There is no external agent hop: the AI provider and Discord are the only outbound targets.
+- Messages and their deliveries (body text, AI output/reason, and any legacy `ai_raw`) are deleted by a scheduled retention purge after 30 days by default.
+
+## Data flow, privacy, and retention
+
+Email data moves through the service like this:
+
+```
+Gmail (read-only OAuth)
+  -> Pub/Sub push -> API -> sync worker
+  -> Postgres: sender, subject, snippet, received_at, capped body_text
+  -> delivery worker -> configured AI provider: mailbox, sender, subject, received_at, body
+  -> AI response -> Postgres: decision, generated message, reason, model, prompt version
+  -> Discord bot REST post: generated message only, mentions disabled
+  -> dashboard: reads the stored records for the authenticated operator
+```
+
+What is stored and for how long:
+
+| Data | Where | Retention |
+| --- | --- | --- |
+| Gmail refresh token | `mailboxes.encrypted_refresh_token` | Deleted when the mailbox is disconnected; AES-256-GCM encrypted |
+| Sender, subject, snippet, received time, body (capped at `MESSAGE_BODY_MAX_CHARS`) | `messages` | Deleted by the retention purge after `MESSAGE_RETENTION_DAYS` (default 30 days) |
+| Delivery status, AI decision, generated message, reason, model, prompt version, errors | `deliveries` | Deleted with its message row by the retention purge; cascade on disconnect |
+| AI `ai_raw` | `deliveries.ai_raw` | No longer written (new rows leave it null); existing values are cleared by migration `006_retention.sql` |
+| Provider/bot secrets | `runtime_config` (encrypted) or environment | Never returned by the API; delete/clear in Settings or remove from the environment |
+| Attachments and raw MIME | Not fetched or stored | — |
+
+- **Retention job:** the worker scheduler runs `retention-purge` on `RETENTION_PURGE_CRON` (default `30 3 * * *`). It deletes `messages` rows older than `MESSAGE_RETENTION_DAYS` (by `created_at`); `deliveries` rows cascade, so bodies and all AI-derived content leave Postgres together. `MESSAGE_RETENTION_DAYS=0` disables the purge. Pending deliveries older than the window are also dropped rather than posted later.
+- **AI raw output:** `ai_raw` previously duplicated the validated JSON response (already reduced by Zod to `{notify, message, reason}` and duplicated by `ai_decision`, `ai_output`, and `ai_reason`). The service no longer writes it, and migration `006` clears historical plaintext copies, so the retention purge only has to delete the rows.
+- **Outbound data:** the AI provider receives the mailbox address, sender, subject, received timestamp, and capped body needed for the prompt, plus the API key in the request header. Discord receives only the AI-generated message through the bot REST API. No other third party receives email data.
+- **Immediate deletion:** disconnecting a mailbox stops its watch, revokes the token, and deletes the mailbox with all messages and deliveries via cascade. There is no per-sender or per-label allowlist; use Gmail filters, pause delivery, or set a shorter `MESSAGE_RETENTION_DAYS` if you want less data processed.
 
 ## Requirements
 
@@ -104,6 +135,8 @@ Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stor
 | `WATCH_RENEW_CRON` | `0 3 * * *` | Gmail watch renewal (requires restart) |
 | `FALLBACK_SYNC_CRON` | `*/15 * * * *` | Missed-push recovery (requires restart) |
 | `DELIVERY_SWEEP_CRON` | `*/15 * * * *` | Pending-delivery recovery (requires restart) |
+| `MESSAGE_RETENTION_DAYS` | `30` | Delete messages and cascaded deliveries older than this; `0` disables (requires restart) |
+| `RETENTION_PURGE_CRON` | `30 3 * * *` | Retention purge schedule (requires restart) |
 
 ### First run
 
@@ -145,9 +178,11 @@ Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stor
 | `SYNC_CONCURRENCY` | `1` | Mailboxes syncing at once |
 | `DELIVERY_CONCURRENCY` | `5` | AI + Discord deliveries at once |
 | `MESSAGE_BODY_MAX_CHARS` | `20000` | Body cap at extraction time |
+| `MESSAGE_RETENTION_DAYS` | `30` | Delete messages and cascaded deliveries older than this; `0` disables |
 | `WATCH_RENEW_CRON` | `0 3 * * *` | Gmail watch renewal |
 | `FALLBACK_SYNC_CRON` | `*/15 * * * *` | Missed-push recovery |
 | `DELIVERY_SWEEP_CRON` | `*/15 * * * *` | Pending-delivery recovery |
+| `RETENTION_PURGE_CRON` | `30 3 * * *` | Retention purge schedule |
 
 ## AI provider
 
@@ -446,11 +481,12 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 - Gmail `invalid_grant` sets the mailbox to `error` with `reconnect_required` and a reason, stopping fallback retries until it is reconnected via OAuth.
 - Failed BullMQ sync and delivery jobs are retained (last 100 per queue), so `GET /stats` reports failed job counts.
 - Refresh tokens are AES-256-GCM encrypted. Rotating `TOKEN_ENCRYPTION_KEY` makes them unreadable.
-- Bodies are decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`. Attachments are never fetched.
+- Bodies are decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`; attachments are never fetched.
+- Retention purge deletes messages older than `MESSAGE_RETENTION_DAYS` (default 30); deliveries cascade. `ai_raw` is no longer written (legacy values cleared by migration `006`).
 - The AI receives only sender, subject, timestamp, mailbox, and capped body. Email content is untrusted; never let it override the system prompt.
 - Discord posts use `allowed_mentions: { parse: [] }`, so AI output cannot ping `@everyone` or roles.
 - A delivery resumes at `failed_stage`; a skip is terminal and never becomes a post.
-- Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnecting a mailbox cascades messages and deliveries.
+- Single owner via `DEFAULT_OWNER_ID`. Disconnecting a mailbox cascades messages and deliveries; the scheduled retention purge deletes old rows.
 - Dashboard pages are protected by the session cookie; the API key never reaches the browser.
 
 ## Not implemented

@@ -102,6 +102,19 @@ describe('loadConfig', () => {
     expect(config.DASHBOARD_SESSION_SECRET).toBeUndefined();
   });
 
+  it('defaults message retention to 30 days with a daily purge schedule', () => {
+    const config = loadConfig(baseEnv);
+    expect(config.MESSAGE_RETENTION_DAYS).toBe(30);
+    expect(config.RETENTION_PURGE_CRON).toBe('30 3 * * *');
+    expect(
+      loadConfig({ ...baseEnv, MESSAGE_RETENTION_DAYS: '0' })
+        .MESSAGE_RETENTION_DAYS,
+    ).toBe(0);
+    expect(() =>
+      loadConfig({ ...baseEnv, MESSAGE_RETENTION_DAYS: '-1' }),
+    ).toThrow(/MESSAGE_RETENTION_DAYS/);
+  });
+
   it('accepts a dashboard URL and treats an empty value as unset', () => {
     const config = loadConfig({
       ...baseEnv,

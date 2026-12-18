@@ -41,6 +41,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/ai.ts` — prompt rendering, OpenAI-compatible request, JSON validation.
 - `src/services/discord.ts` — bot-token REST posts, chunking, rate-limit handling.
 - `src/services/deliveries.ts` — delivery state machine, retry, manual retry, pending sweep.
+- `src/services/retention.ts` — scheduled purge of messages older than `MESSAGE_RETENTION_DAYS` (deliveries cascade).
 - `src/services/settings.ts` — singleton prompt/temperature row (no model or channel; those live in `runtime_config`).
 - `src/runtime-config.ts` — effective config resolution (database > env > default), TTL-cached provider, explicit-clear sentinel.
 - `src/config-view.ts` — redacted DTO for the dashboard (secrets expose only `last4`).
@@ -51,7 +52,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
 - `src/security/` — OAuth state, API key, Pub/Sub OIDC verification.
-- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard.
+- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
 - `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production. Settings pages edit `runtime_config`; the Overview setup checklist reads `/dashboard/api/config`.
 - `docker-compose.yml` — local Postgres and Redis.
@@ -84,7 +85,7 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message. Attachments are never fetched.
 - Prod compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from the dashboard's `PUBLIC_BASE_URL` (with the old env vars remaining optional fallbacks). Edit `x-app-env`, not per-service copies. api/worker wait for the one-shot `migrate` service (`service_completed_successfully`) and do not start if it fails. Production pulls a pinned GHCR image tag (compose requires `IMAGE_TAG`; `latest` is not published); the publish workflow gates the multi-arch `build` job on a `test` job (`npm ci`, `npm run check:all`, `npm audit --omit=dev`), pins actions by SHA, and Dependabot covers npm (root and dashboard), Docker and Actions. CI builds and pushes images on main and `v*` tags, and the deploy path does not build.
 - Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
-- Single owner via `DEFAULT_OWNER_ID`. No retention job; disconnect cascades messages and deliveries.
+- Single owner via `DEFAULT_OWNER_ID`. Disconnect cascades messages and deliveries. The worker scheduler runs `retention-purge` on `RETENTION_PURGE_CRON`; it deletes messages older than `MESSAGE_RETENTION_DAYS` (default 30, `0` disables), and deliveries cascade. `ai_raw` is no longer written; migration `006` clears existing values. Pending deliveries older than the window are dropped rather than posted later.
 
 ## Code style
 
