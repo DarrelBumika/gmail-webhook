@@ -262,15 +262,14 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 
 ### Releases and registry
 
-`.github/workflows/publish.yml` builds a multi-arch image (`linux/amd64`, `linux/arm64`) on pushes to `main` and on `v*` tags and pushes it to GHCR:
+`.github/workflows/publish.yml` gates every image behind a `test` job (`npm ci` for the backend and dashboard, `npm run check:all`, `npm audit --omit=dev` for both packages) before the `build` job can run or push. It builds a multi-arch image (`linux/amd64`, `linux/arm64`) on pushes to `main` and on `v*` tags and pushes immutable tags to GHCR:
 
 | Tag | When |
 | --- | --- |
-| `latest` | default branch or a `v*` release |
-| `sha-<short>` | every push |
+| `sha-<short>` | every push to `main` or a `v*` tag |
 | `v1.2.3`, `1.2.3`, `1.2` | git tag `v1.2.3` |
 
-Deploy a version by setting `IMAGE_TAG` in `.env`, for example `IMAGE_TAG=sha-abc1234` or `IMAGE_TAG=1.2.3`:
+`latest` is not published. Deploy a version by setting `IMAGE_TAG` in `.env` to an existing release tag or `sha-<short>`, for example `IMAGE_TAG=1.2.3` or `IMAGE_TAG=sha-abc1234`; compose refuses to start without `IMAGE_TAG`:
 
 ```bash
 docker compose -f docker-compose.prod.yml pull
@@ -288,7 +287,7 @@ echo "$CR_PAT" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
 
 Make the package public in its package settings if you want anonymous pulls. Do not use a write-enabled token on the server.
 
-Rollback: set `IMAGE_TAG` to the previous release or sha, then run `pull` and `up -d`. Pin a tag or digest; `latest` is convenient but mutable.
+Rollback: set `IMAGE_TAG` to the previous release or sha, then run `pull` and `up -d`. Every deploy pins a release tag or commit sha; never point `IMAGE_TAG` at a moving tag.
 
 ### First deploy
 
@@ -310,7 +309,7 @@ openssl rand -hex 32    # DASHBOARD_SESSION_SECRET
 openssl rand -base64 32 # TOKEN_ENCRYPTION_KEY
 ```
 
-The image must exist in GHCR: push to `main` or create a `v*` tag so CI publishes it. To deploy a local build instead, tag it and set `IMAGE_REPO`/`IMAGE_TAG` accordingly.
+The image must exist in GHCR: push to `main` (tag `sha-<short>`) or create a `v*` tag so the gated CI publishes it, then set `IMAGE_TAG` in `.env` to that tag. To deploy a local build instead, tag it and set `IMAGE_REPO`/`IMAGE_TAG` accordingly.
 
 Start the stack (migrations apply automatically):
 
@@ -345,7 +344,7 @@ docker compose -f docker-compose.prod.yml ps
 
 # Deploy new code
 git pull
-# Set IMAGE_TAG to the release or sha in .env
+# Set IMAGE_TAG to the new release tag or sha in .env
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 
@@ -359,7 +358,8 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 ### Notes
 
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from `PUBLIC_BASE_URL` (environment or dashboard), falling back to the Google redirect URI or `DASHBOARD_URL`. Edit `x-app-env`, not per-service copies.
-- Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. Pin `IMAGE_TAG` to a release tag or commit sha.
+- Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. `IMAGE_TAG` is required: pin it to an immutable release tag or commit sha; `latest` is not published.
+- The publish workflow runs `check:all` and `npm audit --omit=dev` (backend and dashboard) before building; actions are SHA-pinned and Dependabot keeps npm (root and dashboard), Docker, and Actions dependencies updated.
 - Migrations run automatically as the one-shot `migrate` service before api/worker on every `up -d`; it is idempotent and exits 0 when there is nothing to apply. If it fails, api and worker do not start, so check `docker compose -f docker-compose.prod.yml logs migrate`. To run them by hand (debugging), use `docker compose -f docker-compose.prod.yml run --rm migrate`.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
 - If the proxy runs in a container instead of on the host, drop the loopback `ports` mappings and attach that container to the `edge` network (`gmail-webhook_edge`); the API already joins it.
