@@ -120,7 +120,7 @@ Single row (`id = 1`): `system_prompt`, `user_prompt_template`, `temperature`, `
 
 ### `runtime_config`
 
-Single row (`id = 1`) with one column per runtime value: `google_client_id`, `google_client_secret`, `pubsub_topic`, `pubsub_audience`, `pubsub_service_account`, `ai_base_url`, `ai_api_key`, `ai_model`, `ai_timeout_ms`, `discord_bot_token`, `discord_channel_id`, `discord_timeout_ms`, `discord_max_chunks`, `public_base_url`, `message_body_max_chars`, `updated_at`. Secret columns are AES-256-GCM ciphertext (`v1.iv.tag.data`, base64url) produced by `src/crypto.ts` with `TOKEN_ENCRYPTION_KEY`; an empty string means the dashboard explicitly cleared the value and blocks the environment fallback, while null means unset (the env fallback applies). Effective values resolve dashboard → environment → default and are read through a TTL-cached provider (5s) invalidated on save. The API never returns secret values, only `{configured, last4}`. Changing `ai_base_url` requires re-entering the AI key (including in config-test overrides); dashboard saves and test calls reject loopback/private/link-local/metadata hosts after DNS resolution, and test errors never echo raw upstream response bodies.
+Single row (`id = 1`) with one column per runtime value: `google_client_id`, `google_client_secret`, `pubsub_topic`, `pubsub_audience`, `pubsub_service_account`, `ai_base_url`, `ai_api_key`, `ai_model`, `ai_timeout_ms`, `discord_bot_token`, `discord_channel_id`, `discord_timeout_ms`, `discord_max_chunks`, `public_base_url`, `message_body_max_chars`, `updated_at`. Secret columns are AES-256-GCM ciphertext (`v1.<keyId>.<iv>.<tag>.<data>`, base64url) produced by `src/crypto.ts` with `TOKEN_ENCRYPTION_KEY`; a payload whose key id does not match the current key is rejected. an empty string means the dashboard explicitly cleared the value and blocks the environment fallback, while null means unset (the env fallback applies). Effective values resolve dashboard → environment → default and are read through a TTL-cached provider (5s) invalidated on save. The API never returns secret values, only `{configured, last4}`. Changing `ai_base_url` requires re-entering the AI key (including in config-test overrides); dashboard saves and test calls reject loopback/private/link-local/metadata hosts after DNS resolution, and test errors never echo raw upstream response bodies.
 
 ## 7. Delivery pipeline
 
@@ -236,14 +236,14 @@ OAuth connect flow: the dashboard links to the API's `/auth/google`; the browser
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
 | `GET /health` | none | Database and Redis health |
-| `GET /stats` | API key | Status counts and queue health |
+| `GET /stats` | API key | Status counts, queue health, and today's AI calls (`aiBudget`); owner-scoped |
 | `GET /auth/google` | API key | Redirect to Google OAuth |
 | `GET /auth/google/callback` | signed state | Save tokens, start watch, queue sync, redirect to `DASHBOARD_URL` |
 | `POST /webhook/gmail` | Pub/Sub OIDC | Queue a sync; ack with `204` |
 | `GET /mailboxes` | API key | List mailboxes |
 | `DELETE /mailboxes/:id` | API key | Disconnect and delete |
 | `POST /mailboxes/:id/resync` | API key | Queue a manual sync |
-| `GET /messages` | API key | Paginated messages |
+| `GET /messages` | API key | Paginated messages; owner-scoped |
 | `GET /deliveries` | API key | Paginated deliveries, optional status filter |
 | `GET /deliveries/:id` | API key | Delivery detail |
 | `POST /deliveries/:id/retry` | API key | Resume a delivery |

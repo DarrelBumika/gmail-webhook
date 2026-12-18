@@ -33,6 +33,15 @@ describe('splitMessage', () => {
     expect(chunks[1].endsWith('…')).toBe(true);
     expect(chunks[1].length).toBeLessThanOrEqual(DISCORD_MESSAGE_LIMIT);
   });
+
+  it('never splits a surrogate pair at a chunk boundary', () => {
+    const emoji = '\u{1F600}';
+    const content = 'x'.repeat(1899) + emoji + 'tail';
+    const chunks = splitMessage(content, 3);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]).toBe('x'.repeat(1899));
+    expect(chunks[1]).toBe(`${emoji}tail`);
+  });
 });
 
 describe('Discord client', () => {

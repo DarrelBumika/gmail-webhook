@@ -58,6 +58,7 @@ export interface Stats {
 
 export async function listMessages(
   db: Db,
+  ownerId: string,
   { limit, offset }: Pagination,
 ): Promise<{ messages: MessageListRow[]; total: number }> {
   const { rows } = await db.query<MessageListRow & { total: number }>(
@@ -73,9 +74,10 @@ export async function listMessages(
        from messages m
        join mailboxes mb on mb.id = m.mailbox_id
        left join deliveries d on d.message_id = m.id
+      where mb.owner_id = $1
       order by m.received_at desc
-      limit $1 offset $2`,
-    [limit, offset],
+      limit $2 offset $3`,
+    [ownerId, limit, offset],
   );
 
   return {
@@ -86,6 +88,7 @@ export async function listMessages(
 
 export async function listDeliveries(
   db: Db,
+  ownerId: string,
   { limit, offset, status }: Pagination & { status?: DeliveryStatus },
 ): Promise<{ deliveries: DeliveryListRow[]; total: number }> {
   const { rows } = await db.query<DeliveryListRow & { total: number }>(
@@ -109,9 +112,10 @@ export async function listDeliveries(
        join messages m on m.id = d.message_id
        join mailboxes mb on mb.id = m.mailbox_id
       where ($1::text is null or d.status = $1)
+        and mb.owner_id = $2
       order by d.created_at desc
-      limit $2 offset $3`,
-    [status ?? null, limit, offset],
+      limit $3 offset $4`,
+    [status ?? null, ownerId, limit, offset],
   );
 
   return {
@@ -122,6 +126,7 @@ export async function listDeliveries(
 
 export async function getDeliveryDetail(
   db: Db,
+  ownerId: string,
   id: string,
 ): Promise<DeliveryDetailRow | null> {
   const { rows } = await db.query<DeliveryDetailRow>(
@@ -137,23 +142,33 @@ export async function getDeliveryDetail(
        from deliveries d
        join messages m on m.id = d.message_id
        join mailboxes mb on mb.id = m.mailbox_id
-      where d.id = $1`,
-    [id],
+      where d.id = $1
+        and mb.owner_id = $2`,
+    [id, ownerId],
   );
   return rows[0] ?? null;
 }
 
-export async function getStats(db: Db): Promise<Stats> {
+export async function getStats(
+  db: Db,
+  ownerId: string,
+): Promise<Stats> {
   const { rows } = await db.query<Stats>(
-    `select (select count(*)::int from messages) as "messagesTotal",
+    `select (select count(*)::int from messages m join mailboxes mb on mb.id = m.mailbox_id where mb.owner_id = $1) as "messagesTotal",
             (select count(*)::int
-               from messages
-              where received_at >= now() - interval '24 hours') as "messagesLast24h",
+               from messages m
+               join mailboxes mb on mb.id = m.mailbox_id
+              where mb.owner_id = $1
+                and m.received_at >= now() - interval '24 hours') as "messagesLast24h",
             count(*) filter (where status = 'pending')::int as pending,
             count(*) filter (where status = 'delivered')::int as delivered,
             count(*) filter (where status = 'failed')::int as failed,
             count(*) filter (where status = 'skipped')::int as skipped
-       from deliveries`,
+       from deliveries d
+       join messages m on m.id = d.message_id
+       join mailboxes mb on mb.id = m.mailbox_id
+      where mb.owner_id = $1`,
+    [ownerId],
   );
 
   return (
