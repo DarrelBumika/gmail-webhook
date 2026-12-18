@@ -64,10 +64,12 @@ const envSchema = z
     SYNC_CONCURRENCY: z.coerce.number().int().positive().default(1),
     DELIVERY_CONCURRENCY: z.coerce.number().int().positive().default(5),
     MESSAGE_BODY_MAX_CHARS: z.coerce.number().int().positive().default(20_000),
+    MESSAGE_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
 
     WATCH_RENEW_CRON: z.string().min(1).default('0 3 * * *'),
     FALLBACK_SYNC_CRON: z.string().min(1).default('*/15 * * * *'),
     DELIVERY_SWEEP_CRON: z.string().min(1).default('*/15 * * * *'),
+    RETENTION_PURGE_CRON: z.string().min(1).default('30 3 * * *'),
   })
   .superRefine((value, ctx) => {
     if (value.NODE_ENV === 'production' && !value.PUBSUB_VERIFY) {

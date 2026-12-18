@@ -117,7 +117,7 @@ describe('deliverDelivery', () => {
 
     const aiUpdate = updates.find((entry) => entry.sql.includes('ai_output = $2'));
     expect(aiUpdate?.params?.[1]).toBe('Post this');
-    expect(aiUpdate?.params?.[5]).toBe(2);
+    expect(aiUpdate?.params?.[4]).toBe(2);
 
     const delivered = updates.find((entry) =>
       entry.sql.includes("status = 'delivered'"),

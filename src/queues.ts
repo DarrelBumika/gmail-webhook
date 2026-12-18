@@ -16,7 +16,8 @@ export interface DeliveryJob {
 export type SchedulerJobName =
   | 'renew-watches'
   | 'fallback-sync'
-  | 'delivery-sweep';
+  | 'delivery-sweep'
+  | 'retention-purge';
 
 export interface SchedulerJob {
   name: SchedulerJobName;
@@ -103,6 +104,7 @@ export async function registerSchedules(
     WATCH_RENEW_CRON: string;
     FALLBACK_SYNC_CRON: string;
     DELIVERY_SWEEP_CRON: string;
+    RETENTION_PURGE_CRON: string;
   },
 ): Promise<void> {
   await queues.scheduler.upsertJobScheduler(
@@ -119,5 +121,10 @@ export async function registerSchedules(
     'delivery-sweep',
     { pattern: config.DELIVERY_SWEEP_CRON },
     { name: 'delivery-sweep', data: { name: 'delivery-sweep' } },
+  );
+  await queues.scheduler.upsertJobScheduler(
+    'retention-purge',
+    { pattern: config.RETENTION_PURGE_CRON },
+    { name: 'retention-purge', data: { name: 'retention-purge' } },
   );
 }
