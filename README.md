@@ -197,7 +197,7 @@ Any endpoint that implements `POST /chat/completions` works. Set the base URL wi
 | Ollama (host) | `http://localhost:11434/v1` |
 | Ollama (from Docker) | `http://host.docker.internal:11434/v1` |
 
-Requests include `max_tokens: 512` so a reply cannot grow without bound. The provider must honor `response_format: { "type": "json_object" }`. If a provider ignores it, the parser also accepts JSON wrapped in prose or a fenced block.
+Requests include `max_tokens: 512` so a reply cannot grow without bound. The provider should honor `response_format: { "type": "json_object" }`. If a provider ignores it, the parser also accepts JSON wrapped in prose or a fenced block. When a provider rejects `temperature` or `response_format` with a `400`, the client retries without those optional fields and remembers the working shape for that endpoint/model; a final `400` remains permanent and invalid AI JSON stays retryable.
 
 Delivery AI calls share a Redis counter per UTC day (`AI_DAILY_CAP`, default `200`; `0` disables it). When the cap is reached, pending deliveries stay pending and are retried after the next UTC midnight instead of consuming attempts. Bulk mail (a `List-Unsubscribe` header or `Precedence: bulk|list|junk`) is skipped before the model call, and the Overview page shows today's AI call count against the cap.
 

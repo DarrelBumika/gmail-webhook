@@ -30,6 +30,29 @@ const PERMANENT_STATUS = new Set([400, 401, 403, 404, 413, 422]);
 
 export const MAX_RESPONSE_TOKENS = 512;
 
+export interface AiRequestFeatures {
+  temperature: boolean;
+  responseFormat: boolean;
+}
+
+export interface AiCapabilityState {
+  key: string | null;
+  features: AiRequestFeatures;
+}
+
+const FULL_FEATURES: AiRequestFeatures = {
+  temperature: true,
+  responseFormat: true,
+};
+
+// Some OpenAI-compatible providers reject temperature or response_format with
+// a 400. Drop the optional fields progressively and remember what worked.
+const FEATURE_ATTEMPTS: AiRequestFeatures[] = [
+  FULL_FEATURES,
+  { temperature: false, responseFormat: true },
+  { temperature: false, responseFormat: false },
+];
+
 const decisionSchema = z.object({
   notify: z.boolean(),
   message: z.string().default(''),
@@ -57,47 +80,85 @@ export async function analyzeWithRuntime(
   runtime: RuntimeConfig,
   settings: Settings,
   input: EmailAnalysisInput,
+  capabilityState?: AiCapabilityState,
 ): Promise<AiDecision> {
   if (!runtime.ai.configured) throw new NotConfiguredError('ai');
 
   const secrets = runtimeSecrets(runtime);
   const baseUrl = runtime.ai.baseUrl!.replace(/\/+$/, '');
-  const request = {
-    model: runtime.ai.model,
-    temperature: settings.temperature,
-    max_tokens: MAX_RESPONSE_TOKENS,
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: settings.systemPrompt },
-      {
-        role: 'user',
-        content: renderUserPrompt(settings.userPromptTemplate, input),
-      },
-    ],
-  };
+  const capabilityKey = `${baseUrl}\0${runtime.ai.model}`;
+  const cachedFeatures =
+    capabilityState?.key === capabilityKey
+      ? capabilityState.features
+      : FULL_FEATURES;
+  const startIndex = Math.max(
+    0,
+    FEATURE_ATTEMPTS.findIndex(
+      (entry) =>
+        entry.temperature === cachedFeatures.temperature &&
+        entry.responseFormat === cachedFeatures.responseFormat,
+    ),
+  );
+  const messages = [
+    { role: 'system', content: settings.systemPrompt },
+    {
+      role: 'user',
+      content: renderUserPrompt(settings.userPromptTemplate, input),
+    },
+  ];
 
-  let response: Response;
-  try {
-    response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(runtime.ai.timeoutMs),
-      headers: {
-        authorization: `Bearer ${runtime.ai.apiKey}`,
-        'content-type': 'application/json',
-        'user-agent': 'gmail-ai-discord/2.0',
-      },
-      body: JSON.stringify(request),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new RetryableError(`AI request failed: ${redactText(message, secrets)}`);
+  let response: Response | null = null;
+  for (let index = startIndex; index < FEATURE_ATTEMPTS.length; index += 1) {
+    const features = FEATURE_ATTEMPTS[index]!;
+    const request: Record<string, unknown> = {
+      model: runtime.ai.model,
+      max_tokens: MAX_RESPONSE_TOKENS,
+      messages,
+    };
+    if (features.temperature) request.temperature = settings.temperature;
+    if (features.responseFormat) {
+      request.response_format = { type: 'json_object' };
+    }
+
+    try {
+      response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(runtime.ai.timeoutMs),
+        headers: {
+          authorization: `Bearer ${runtime.ai.apiKey}`,
+          'content-type': 'application/json',
+          'user-agent': 'gmail-ai-discord/2.0',
+        },
+        body: JSON.stringify(request),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new RetryableError(
+        `AI request failed: ${redactText(message, secrets)}`,
+      );
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      throw new PermanentError(
+        'AI provider redirected with 3xx; redirects are not followed',
+      );
+    }
+
+    if (response.status === 400 && index + 1 < FEATURE_ATTEMPTS.length) {
+      await response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+
+    if (response.ok && capabilityState) {
+      capabilityState.key = capabilityKey;
+      capabilityState.features = features;
+    }
+    break;
   }
 
-  if (response.status >= 300 && response.status < 400) {
-    throw new PermanentError(
-      'AI provider redirected with 3xx; redirects are not followed',
-    );
+  if (!response) {
+    throw new PermanentError('AI provider responded with 400');
   }
 
   if (!response.ok) {
@@ -145,10 +206,14 @@ export async function analyzeWithRuntime(
 export function createAiClient(
   runtime: RuntimeConfigProvider,
 ): AiClient {
+  const capabilityState: AiCapabilityState = {
+    key: null,
+    features: FULL_FEATURES,
+  };
   return {
     async analyze(input, settings) {
       const current = await runtime.get();
-      return analyzeWithRuntime(current, settings, input);
+      return analyzeWithRuntime(current, settings, input, capabilityState);
     },
   };
 }

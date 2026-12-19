@@ -144,7 +144,7 @@ The job is idempotent on the database state: a retried job skips completed stage
 
 ## 8. AI contract
 
-Request: `POST ${AI_BASE_URL}/chat/completions` with the configured model, temperature, timeout, `max_tokens: 512`, and `response_format: { type: "json_object" }`.
+Request: `POST ${AI_BASE_URL}/chat/completions` with the configured model, temperature, timeout, `max_tokens: 512`, and `response_format: { type: "json_object" }`. Providers that reject `temperature` or `response_format` with `400` are retried without those optional fields (progressively, then cached per endpoint/model); if the minimal request still returns `400` it is permanent. Invalid AI JSON remains retryable.
 
 Required response:
 
