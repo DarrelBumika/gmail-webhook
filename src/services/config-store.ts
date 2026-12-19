@@ -19,6 +19,7 @@ type Column =
   | 'ai_api_key'
   | 'ai_model'
   | 'ai_timeout_ms'
+  | 'ai_daily_cap'
   | 'discord_bot_token'
   | 'discord_channel_id'
   | 'discord_timeout_ms'
@@ -61,6 +62,7 @@ export function patchToColumns(
   }
   if (patch.aiModel !== undefined) updates.ai_model = patch.aiModel;
   if (patch.aiTimeoutMs !== undefined) updates.ai_timeout_ms = patch.aiTimeoutMs;
+  if (patch.aiDailyCap !== undefined) updates.ai_daily_cap = patch.aiDailyCap;
 
   if (patch.discordBotToken !== undefined) {
     updates.discord_bot_token = cipher.encrypt(patch.discordBotToken);

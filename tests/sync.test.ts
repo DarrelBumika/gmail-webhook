@@ -74,6 +74,7 @@ function metadata(id: string) {
     receivedAt: new Date('2026-01-02T00:00:00Z'),
     bodyText: `Body ${id}`,
     bodyTruncated: false,
+    isBulk: id === 'bulk',
   };
 }
 
@@ -130,6 +131,7 @@ describe('syncMailbox', () => {
     );
     expect(insert?.params?.[6]).toMatch(/^Body /);
     expect(insert?.params?.[7]).toBe(false);
+    expect(insert?.params?.[8]).toBe(false);
 
     const update = queries.find((entry) =>
       entry.sql.startsWith('update mailboxes'),

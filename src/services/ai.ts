@@ -28,6 +28,8 @@ export interface AiClient {
 
 const PERMANENT_STATUS = new Set([400, 401, 403, 404, 413, 422]);
 
+export const MAX_RESPONSE_TOKENS = 512;
+
 export interface AiRequestFeatures {
   temperature: boolean;
   responseFormat: boolean;
@@ -110,6 +112,7 @@ export async function analyzeWithRuntime(
     const features = FEATURE_ATTEMPTS[index]!;
     const request: Record<string, unknown> = {
       model: runtime.ai.model,
+      max_tokens: MAX_RESPONSE_TOKENS,
       messages,
     };
     if (features.temperature) request.temperature = settings.temperature;
