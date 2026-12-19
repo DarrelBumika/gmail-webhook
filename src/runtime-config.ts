@@ -203,26 +203,27 @@ export function resolveRuntime(
     discordBotToken: cleared.discordBotToken ? null : secrets.discordBotToken,
   };
   const storedPublicBase = text(row?.public_base_url);
+  const publicBaseEnv = text(env.PUBLIC_BASE_URL);
   const redirectUriEnv = text(env.GOOGLE_REDIRECT_URI);
   const dashboardUrlEnv = text(env.DASHBOARD_URL);
 
+  const explicitPublicBase = storedPublicBase ?? origin(publicBaseEnv);
   const publicBaseUrl =
-    storedPublicBase ?? origin(redirectUriEnv) ?? origin(dashboardUrlEnv);
+    explicitPublicBase ?? origin(redirectUriEnv) ?? origin(dashboardUrlEnv);
   const pushEndpoint = publicBaseUrl
     ? `${publicBaseUrl}/webhook/gmail`
     : null;
   const redirectUri = publicBaseUrl
     ? `${publicBaseUrl}/auth/google/callback`
     : redirectUriEnv;
-  const dashboardUrl = storedPublicBase
-    ? publicBaseUrl
-      ? `${publicBaseUrl}/dashboard`
-      : null
+  const dashboardUrl = explicitPublicBase
+    ? `${explicitPublicBase}/dashboard`
     : dashboardUrlEnv ?? (publicBaseUrl ? `${publicBaseUrl}/dashboard` : null);
 
+  const storedAudience = text(row?.pubsub_audience);
+  const envAudience = text(env.PUBSUB_AUDIENCE);
   const audience =
-    text(row?.pubsub_audience) ??
-    (publicBaseUrl ? pushEndpoint : text(env.PUBSUB_AUDIENCE)) ?? null;
+    storedAudience ?? envAudience ?? (publicBaseUrl ? pushEndpoint : null);
 
   const googleClientId = pick(
     text(row?.google_client_id),
@@ -335,12 +336,12 @@ export function resolveRuntime(
       googleClientId: googleClientId.source,
       googleClientSecret: googleClientSecret.source,
       pubsubTopic: pubsubTopic.source,
-      pubsubAudience: text(row?.pubsub_audience)
+      pubsubAudience: storedAudience
         ? 'database'
-        : publicBaseUrl
-          ? 'derived'
-          : text(env.PUBSUB_AUDIENCE)
-            ? 'environment'
+        : envAudience
+          ? 'environment'
+          : publicBaseUrl
+            ? 'derived'
             : 'default',
       pubsubServiceAccount: pubsubServiceAccount.source,
       aiBaseUrl: aiBaseUrl.source,
@@ -350,10 +351,10 @@ export function resolveRuntime(
       discordChannelId: discordChannelId.source,
       publicBaseUrl: storedPublicBase
         ? 'database'
-        : redirectUriEnv || dashboardUrlEnv
+        : publicBaseEnv || redirectUriEnv || dashboardUrlEnv
           ? 'environment'
           : 'default',
-      dashboardUrl: storedPublicBase
+      dashboardUrl: storedPublicBase || publicBaseEnv
         ? 'derived'
         : dashboardUrlEnv
           ? 'environment'
@@ -424,12 +425,24 @@ export function applyRuntimeOverrides(
   const dashboardUrl = publicBaseUrl
     ? `${publicBaseUrl}/dashboard`
     : base.dashboardUrl;
-  const audience =
-    patch.pubsubAudience !== undefined
-      ? patch.pubsubAudience
-      : publicBaseUrl
-        ? pushEndpoint
-        : base.pubsub.audience;
+  const explicitAudience =
+    base.sources.pubsubAudience === 'database' ||
+    base.sources.pubsubAudience === 'environment';
+  let audience: string | null;
+  let audienceSource: ConfigSource;
+  if (patch.pubsubAudience !== undefined) {
+    audience = patch.pubsubAudience;
+    audienceSource = 'database';
+  } else if (explicitAudience) {
+    audience = base.pubsub.audience;
+    audienceSource = base.sources.pubsubAudience;
+  } else if (publicBaseUrl) {
+    audience = pushEndpoint;
+    audienceSource = 'derived';
+  } else {
+    audience = null;
+    audienceSource = 'default';
+  }
 
   return {
     ...base,
@@ -480,10 +493,7 @@ export function applyRuntimeOverrides(
           : base.sources.googleClientSecret,
       pubsubTopic:
         patch.pubsubTopic !== undefined ? 'database' : base.sources.pubsubTopic,
-      pubsubAudience:
-        patch.pubsubAudience !== undefined
-          ? 'database'
-          : base.sources.pubsubAudience,
+      pubsubAudience: audienceSource,
       pubsubServiceAccount:
         patch.pubsubServiceAccount !== undefined
           ? 'database'

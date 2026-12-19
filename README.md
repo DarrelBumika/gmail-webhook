@@ -104,7 +104,7 @@ To exercise the webhook locally without Google, set `PUBSUB_VERIFY=false`, then 
 | `LOG_LEVEL` | `info` | pino level |
 | `DATABASE_URL` | — | Postgres connection string |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ and cache |
-| `API_KEY` | — | 16+ characters; programmatic API auth and server-side dashboard calls |
+| `API_KEY` | — | 32+ characters; programmatic API auth and server-side dashboard calls |
 | `TOKEN_ENCRYPTION_KEY` | — | 32 bytes raw, 64 hex, or base64; encrypts Gmail refresh tokens |
 | `DEFAULT_OWNER_ID` | `default` | Single-owner deployment |
 | `PROCESS_ROLE` | `all` | `all`, `api`, or `worker` |
@@ -118,10 +118,10 @@ Google OAuth, Pub/Sub, the AI provider, Discord and the public base URL are stor
 | Google client ID / secret | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | OAuth client |
 | OAuth redirect URI | `GOOGLE_REDIRECT_URI` | Derived from the public base URL; shown read-only with a copy button |
 | Pub/Sub topic | `PUBSUB_TOPIC` | Full `projects/<project>/topics/<topic>` name |
-| Pub/Sub audience / push service account | `PUBSUB_AUDIENCE` / `PUBSUB_SERVICE_ACCOUNT` | Audience defaults to `<public base>/webhook/gmail`; the service account is required when verification is on |
+| Pub/Sub audience / push service account | `PUBSUB_AUDIENCE` / `PUBSUB_SERVICE_ACCOUNT` | Audience defaults to `<public base>/webhook/gmail` unless `PUBSUB_AUDIENCE` is set explicitly (dashboard or env; env beats the derived value); the service account is required when verification is on |
 | AI base URL / API key / model / timeout / daily cap | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_TIMEOUT_MS` / `AI_DAILY_CAP` | Any public OpenAI-compatible `/chat/completions` endpoint; dashboard saves/tests reject local/private hosts (use `AI_BASE_URL` env for a local server). The daily cap counts delivery AI calls per UTC day; `0` disables it |
 | Discord bot token / channel / timeout / max chunks | `DISCORD_BOT_TOKEN` / `DISCORD_CHANNEL_ID` / `DISCORD_TIMEOUT_MS` / `DISCORD_MAX_CHUNKS` | Default channel for deliveries |
-| Public base URL | `PUBLIC_BASE_URL` (or `GOOGLE_REDIRECT_URI` / `DASHBOARD_URL`) | Derives the redirect URI, push endpoint/audience and dashboard URL; shown read-only with copy buttons |
+| Public base URL | `PUBLIC_BASE_URL` (or `GOOGLE_REDIRECT_URI` / `DASHBOARD_URL`) | Read from env as a fallback and derives the redirect URI, push endpoint/audience and dashboard URL; explicit `GOOGLE_REDIRECT_URI`, `DASHBOARD_URL` and `PUBSUB_AUDIENCE` env values win over derived values; shown read-only with copy buttons |
 | Message body cap (Advanced) | `MESSAGE_BODY_MAX_CHARS` | Applied when storing message bodies |
 
 `PUBSUB_VERIFY` stays env-only and must be true in production. When it is on but the topic, audience or service account is missing, `/webhook/gmail` returns 503 instead of accepting unverified traffic.
@@ -257,7 +257,7 @@ The dashboard is a React + Vite single-page app in `dashboard/`. `npm run dev:da
 | Activity | Filter by status, inspect body/AI output/reason/error, retry a delivery |
 | Discord | Bot and channel status, send a test message |
 
-Authentication uses `DASHBOARD_PASSWORD` and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production). Login attempts are throttled in memory. The browser holds only that cookie and calls same-origin `/dashboard/api` routes; the API key never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
+Authentication uses `DASHBOARD_PASSWORD` (16+ characters) and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production), signed with a `DASHBOARD_SESSION_SECRET` of 32+ characters. Login failures and invalid API-key attempts are throttled per client IP in Redis (10 failures per 15-minute window, keys `auth:throttle:login:<ip>` and `auth:throttle:api-key:<ip>`), so throttle state survives restarts and is shared across processes. The browser holds only the session cookie and calls same-origin `/dashboard/api` routes; the API key (32+ characters) never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
 
 ## Delivery reliability
 
@@ -296,7 +296,9 @@ The proxy terminates TLS for `https://$DOMAIN` and routes:
 | `/dashboard*` | `http://127.0.0.1:3000` (API: static SPA and SPA fallback) |
 | everything else | `http://127.0.0.1:3000` (JSON API) |
 
-`PUBLIC_BASE_URL` (set in `.env` or in the dashboard Settings page) is the primary source for the OAuth redirect URI, the Pub/Sub push endpoint/audience and the dashboard URL; `GOOGLE_REDIRECT_URI` or `DASHBOARD_URL` can still supply the origin when it is unset. The proxy must serve exactly that hostname over HTTPS. Set `API_PORT` in `.env` if the default collides with something else on the host.
+`PUBLIC_BASE_URL` (set in `.env` or in the dashboard Settings page; the dashboard wins) is the primary source for the OAuth redirect URI, Pub/Sub push endpoint/audience and dashboard URL; `GOOGLE_REDIRECT_URI` or `DASHBOARD_URL` can still supply the origin when it is unset, and an explicit `PUBSUB_AUDIENCE` env value beats the derived audience. The proxy must serve exactly that hostname over HTTPS. Set `API_PORT` in `.env` if the default collides with something else on the host.
+
+The API sets Express `trust proxy` to `1`, which assumes exactly one trusted hop: `client → HTTPS reverse proxy → API`. The API port must stay reachable only by that proxy (compose binds it to `127.0.0.1`), because Express takes `req.ip` from the rightmost `X-Forwarded-For` entry written by that single proxy. The proxy must set `X-Forwarded-For` to the real client address (one entry, not an untrusted chain) and `X-Forwarded-Proto: https`. If a CDN or another proxy sits in front of the reverse proxy, configure the reverse proxy to overwrite `X-Forwarded-For` with the CDN-provided client IP (for example from a validated `CF-Connecting-IP` header) instead of appending it; otherwise every visitor shares the CDN edge address as the throttle key. Never expose the API directly or add extra modifiers to the left of the client address: a hop mismatch makes the throttle key either shared or spoofable.
 
 ### Releases and registry
 
@@ -497,4 +499,4 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 - Attachments, raw MIME, sending or replying to mail.
 - Slash commands, interactive bot replies, DMs.
 - Multiple users, per-mailbox Discord channels, or prompt profiles.
-- Digest schedules, rate limiting beyond login throttling, and Google verification for public launch.
+- Digest schedules, rate limiting beyond login/API-key auth throttling, and Google verification for public launch.

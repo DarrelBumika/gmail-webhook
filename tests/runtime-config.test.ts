@@ -8,11 +8,12 @@ import { applyConfigPatch } from '../src/services/config-store';
 import { createAiClient } from '../src/services/ai';
 import { createDiscordClient } from '../src/services/discord';
 import {
+  applyRuntimeOverrides,
   createRuntimeConfigProvider,
   resolveRuntime,
   type RuntimeRow,
 } from '../src/runtime-config';
-import { configEnv, jsonResponse, testConfig } from './support';
+import { configEnv, createMemoryThrottle, jsonResponse, testConfig } from './support';
 import type { Queues } from '../src/queues';
 import type { GmailGateway } from '../src/gmail/client';
 import type { LookupHost } from '../src/security/outbound';
@@ -154,6 +155,7 @@ function createAppWithRuntime(
     pubsubVerifier: { verify: vi.fn(async () => true) },
     logger: createLogger('silent', 'test'),
     stateKey,
+    throttle: createMemoryThrottle(),
     lookupHost,
   });
   return { app, db, state, runtime };
@@ -202,6 +204,59 @@ describe('runtime config precedence', () => {
     expect(runtime.ai.model).toBe('test-model');
     expect(runtime.sources.aiModel).toBe('environment');
     expect(runtime.ai.baseUrl).toBe('https://api.openai.com/v1');
+  });
+
+  it('reads PUBLIC_BASE_URL from the environment and derives URLs from it', () => {
+    const runtime = resolveRuntime(
+      emptyRow,
+      {
+        ...configEnv(config),
+        PUBLIC_BASE_URL: 'https://bridge.example/some/path',
+        PUBSUB_AUDIENCE: undefined,
+      },
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.publicBaseUrl).toBe('https://bridge.example');
+    expect(runtime.sources.publicBaseUrl).toBe('environment');
+    expect(runtime.google.redirectUri).toBe(
+      'https://bridge.example/auth/google/callback',
+    );
+    expect(runtime.pubsub.pushEndpoint).toBe(
+      'https://bridge.example/webhook/gmail',
+    );
+    expect(runtime.pubsub.audience).toBe(
+      'https://bridge.example/webhook/gmail',
+    );
+    expect(runtime.sources.pubsubAudience).toBe('derived');
+    expect(runtime.dashboardUrl).toBe('https://bridge.example/dashboard');
+    expect(runtime.sources.dashboardUrl).toBe('derived');
+  });
+
+  it('lets an explicit PUBSUB_AUDIENCE env beat the derived audience', () => {
+    const env = {
+      ...configEnv(config),
+      PUBLIC_BASE_URL: 'https://bridge.example',
+      PUBSUB_AUDIENCE: 'https://custom.example/webhook/gmail',
+    };
+    const runtime = resolveRuntime(
+      emptyRow,
+      env,
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.pubsub.audience).toBe(
+      'https://custom.example/webhook/gmail',
+    );
+    expect(runtime.sources.pubsubAudience).toBe('environment');
+
+    const patched = applyRuntimeOverrides(runtime, {
+      publicBaseUrl: 'https://other.example',
+    });
+    expect(patched.pubsub.audience).toBe(
+      'https://custom.example/webhook/gmail',
+    );
+    expect(patched.sources.pubsubAudience).toBe('environment');
   });
 
   it('applies built-in defaults when nothing is configured', () => {

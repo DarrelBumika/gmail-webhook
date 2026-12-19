@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UnrecoverableError } from 'bullmq';
 import type { Db } from '../src/db';
 import { PermanentError, RetryableError } from '../src/errors';
@@ -7,9 +7,13 @@ import { deliveryBackoff } from '../src/queues';
 import type { AiClient } from '../src/services/ai';
 import type { AiBudgetStore } from '../src/services/ai-budget';
 import { BULK_MAIL_REASON, deliverDelivery } from '../src/services/deliveries';
-import type { DiscordClient } from '../src/services/discord';
+import {
+  createDiscordClient,
+  splitMessage,
+  type DiscordClient,
+} from '../src/services/discord';
 import type { Settings } from '../src/services/settings';
-import { testConfig, testRuntime } from './support';
+import { jsonResponse, testConfig, testRuntime } from './support';
 
 const runtime = testRuntime(testConfig());
 
@@ -18,6 +22,7 @@ interface DeliveryRow {
   status: string;
   ai_output: string | null;
   discord_message_id: string | null;
+  discord_chunks_sent: number;
   gmail_message_id: string;
   sender: string;
   subject: string;
@@ -41,6 +46,7 @@ function deliveryRow(overrides: Partial<DeliveryRow> = {}): DeliveryRow {
     status: 'pending',
     ai_output: null,
     discord_message_id: null,
+    discord_chunks_sent: 0,
     gmail_message_id: 'gmail-1',
     sender: 'Alice <alice@example.com>',
     subject: 'Hello',
@@ -100,6 +106,10 @@ function createDiscord(messageId = 'message-1'): DiscordClient {
 const logger = createLogger('silent', 'test');
 
 describe('deliverDelivery', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('runs the AI and posts the result to Discord', async () => {
     const { db, updates } = createDb(deliveryRow());
     const ai = createAi();
@@ -123,6 +133,7 @@ describe('deliverDelivery', () => {
     expect(discord.post).toHaveBeenCalledWith(
       '123456789012345678',
       'Post this',
+      expect.objectContaining({ fromIndex: 0, onChunk: expect.any(Function) }),
     );
 
     const aiUpdate = updates.find((entry) => entry.sql.includes('ai_output = $2'));
@@ -230,6 +241,7 @@ describe('deliverDelivery', () => {
     expect(discord.post).toHaveBeenCalledWith(
       '123456789012345678',
       'Already generated',
+      expect.objectContaining({ fromIndex: 0, onChunk: expect.any(Function) }),
     );
     expect(updates.some((entry) => entry.sql.includes("status = 'delivered'"))).toBe(
       true,
@@ -257,6 +269,71 @@ describe('deliverDelivery', () => {
     );
     expect(failure?.params?.[1]).toBe('pending');
     expect(failure?.params?.[5]).toBe('discord');
+  });
+
+  it('resumes after a partial Discord failure without duplicating posted chunks', async () => {
+    const longMessage = 'z'.repeat(4000);
+    const chunks = splitMessage(longMessage, 3);
+    expect(chunks).toHaveLength(3);
+    const posted: string[] = [];
+    let fetchCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        fetchCalls += 1;
+        if (fetchCalls === 2) {
+          return new Response('boom', { status: 500 });
+        }
+        posted.push(JSON.parse(init.body).content);
+        return jsonResponse({ id: `discord-${fetchCalls}` });
+      }),
+    );
+    const row = deliveryRow({ ai_output: longMessage });
+    const query = vi.fn(async (text: string, params?: unknown[]) => {
+      const sql = text.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (sql.startsWith('select d.id')) {
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      if (sql.startsWith('update deliveries')) {
+        if (sql.includes('discord_chunks_sent = $3')) {
+          row.discord_message_id ??= params?.[1] as string;
+          row.discord_chunks_sent = params?.[2] as number;
+        } else if (sql.includes("status = 'delivered'")) {
+          row.status = 'delivered';
+          row.discord_message_id ??= params?.[1] as string;
+        } else if (sql.includes('failed_stage = $6')) {
+          row.status = params?.[1] as string;
+        }
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const ai = createAi();
+    const discord = createDiscordClient(runtime);
+    const deps = {
+      db: { query } as unknown as Db,
+      logger,
+      ai,
+      aiBudget: createBudget(),
+      discord,
+      settings,
+      runtime,
+    };
+
+    await expect(
+      deliverDelivery(deps, 'delivery-1', 1, 5),
+    ).rejects.toBeInstanceOf(RetryableError);
+    expect(row.status).toBe('pending');
+    expect(row.discord_message_id).toBe('discord-1');
+    expect(row.discord_chunks_sent).toBe(1);
+    expect(posted).toEqual([chunks[0]]);
+
+    await deliverDelivery(deps, 'delivery-1', 2, 5);
+
+    expect(row.status).toBe('delivered');
+    expect(row.discord_message_id).toBe('discord-1');
+    expect(posted).toEqual(chunks);
+    expect(ai.analyze).not.toHaveBeenCalled();
   });
 
   it('records the AI stage when analysis fails', async () => {

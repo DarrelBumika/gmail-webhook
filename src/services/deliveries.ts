@@ -27,6 +27,7 @@ interface DeliveryContext {
   status: string;
   ai_output: string | null;
   discord_message_id: string | null;
+  discord_chunks_sent: number;
   gmail_message_id: string;
   sender: string;
   subject: string;
@@ -47,6 +48,7 @@ export async function deliverDelivery(
             d.status,
             d.ai_output,
             d.discord_message_id,
+            d.discord_chunks_sent,
             m.gmail_message_id,
             m.sender,
             m.subject,
@@ -201,15 +203,28 @@ export async function deliverDelivery(
       );
     }
 
-    if (!delivery.discord_message_id) {
+    if (!delivery.discord_message_id || delivery.discord_chunks_sent > 0) {
       const messageId = await deps.discord.post(
         runtime.discord.channelId!,
         aiOutput,
+        {
+          fromIndex: delivery.discord_chunks_sent,
+          onChunk: async (progress) => {
+            await deps.db.query(
+              `update deliveries
+                  set discord_message_id = coalesce(discord_message_id, $2),
+                      discord_chunks_sent = $3,
+                      updated_at = now()
+                where id = $1`,
+              [delivery.id, progress.messageId, progress.index + 1],
+            );
+          },
+        },
       );
       await deps.db.query(
         `update deliveries
             set status = 'delivered',
-                discord_message_id = $2,
+                discord_message_id = coalesce(discord_message_id, $2),
                 attempts = $3,
                 last_error = null,
                 next_retry_at = null,
