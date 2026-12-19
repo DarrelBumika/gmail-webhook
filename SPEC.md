@@ -83,6 +83,7 @@ Components:
 | `dashboard/` | React + Vite single-page app, built to `dist/` and served by the API under `/dashboard` |
 | `migrations/004_ai_discord.sql` | AI/Discord columns, settings table, statuses, legacy guard |
 | `migrations/006_retention.sql` | Retention index; clears legacy `ai_raw` copies |
+| `migrations/007_discord_chunk_progress.sql` | Per-chunk Discord delivery progress (`discord_chunks_sent`) |
 | `tests/` | Hermetic Vitest suite |
 
 Removed by this spec: `src/services/hermes.ts`, `src/security/hermesSignature.ts`, `tests/hermes.test.ts`, `tests/security.test.ts`, `railpack.json`, `docker-compose.dokploy.yml`, and all Hermes/Railway/Dokploy configuration.
@@ -212,7 +213,7 @@ OAuth connect flow: the dashboard links to the API's `/auth/google`; the browser
 | FR6 | Store readable bodies | Must | `text/plain` preferred, HTML converted, capped, truncation flagged, attachments skipped |
 | FR7 | Analyze with AI | Must | Prompt rendered from settings, JSON validated, result stored with model and prompt version |
 | FR8 | Skip non-notifications | Must | `notify: false` produces `skipped` and no Discord call |
-| FR9 | Post to Discord | Must | Bot token REST post, mentions disabled, long content chunked, message ID stored |
+| FR9 | Post to Discord | Must | Bot token REST post, mentions disabled, long content chunked with per-chunk progress persisted, message ID stored |
 | FR10 | Retry and resume | Must | 5 attempts with exponential backoff; retry resumes at the failed stage; permanent errors fail immediately |
 | FR11 | Dashboard auth | Must | Unauthenticated access shows the login page; session expires after 7 days |
 | FR12 | Manage the prompt | Must | Save and validate both prompt parts, model, temperature, channel; dry run without posting |

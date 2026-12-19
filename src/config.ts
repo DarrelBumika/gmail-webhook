@@ -47,6 +47,10 @@ const envSchema = z
       (value) => (value === '' || value === undefined ? undefined : value),
       z.string().url().optional(),
     ),
+    PUBLIC_BASE_URL: z.preprocess(
+      (value) => (value === '' || value === undefined ? undefined : value),
+      z.string().url().optional(),
+    ),
     DASHBOARD_PASSWORD: z.preprocess(
       (value) => (value === '' || value === undefined ? undefined : value),
       z.string().min(16).optional(),

@@ -148,4 +148,17 @@ describe('loadConfig', () => {
       undefined,
     );
   });
+
+  it('accepts PUBLIC_BASE_URL and treats an empty value as unset', () => {
+    expect(
+      loadConfig({ ...baseEnv, PUBLIC_BASE_URL: 'https://bridge.example' })
+        .PUBLIC_BASE_URL,
+    ).toBe('https://bridge.example');
+    expect(
+      loadConfig({ ...baseEnv, PUBLIC_BASE_URL: '' }).PUBLIC_BASE_URL,
+    ).toBeUndefined();
+    expect(() =>
+      loadConfig({ ...baseEnv, PUBLIC_BASE_URL: 'not-a-url' }),
+    ).toThrow(/PUBLIC_BASE_URL/);
+  });
 });

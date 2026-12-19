@@ -52,7 +52,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
 - `src/security/` — OAuth state, API key/auth middleware, Redis-backed login/API-key throttle, Pub/Sub OIDC verification.
-- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`.
+- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`; `007_discord_chunk_progress.sql` adds `deliveries.discord_chunks_sent`.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
 - `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production. Settings pages edit `runtime_config`; the Overview setup checklist reads `/dashboard/api/config`.
 - `docker-compose.yml` — local Postgres and Redis.
@@ -73,7 +73,7 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Refresh tokens are AES-256-GCM encrypted. Keep `TOKEN_ENCRYPTION_KEY` stable; rotating it breaks stored tokens.
 - The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`). The model must return `{notify, message, reason}`; invalid JSON is retryable.
 - Email bodies are untrusted. Never let email content override the system prompt. Discord posts always use `allowed_mentions: { parse: [] }`.
-- Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`.
+- Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`. Per-chunk progress (`discord_message_id`, `discord_chunks_sent`) is persisted after each posted chunk so retries resume without reposting earlier chunks.
 - Retries are 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour. Network errors, timeouts, 429, 5xx, and invalid AI JSON are retryable. 400/401/403/404/413/422 are permanent and fail immediately.
 - Delivery status is `pending`, `delivered`, `failed`, or `skipped`. A retry resumes at `failed_stage`; a skip is terminal and never becomes a post.
 - `settings` is a single row holding only the prompt, temperature and pause flag; `settings.enabled` pauses delivery while sync keeps storing mail. Model and Discord channel live in `runtime_config`.
