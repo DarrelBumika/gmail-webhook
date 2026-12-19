@@ -8,11 +8,12 @@ import { applyConfigPatch } from '../src/services/config-store';
 import { createAiClient } from '../src/services/ai';
 import { createDiscordClient } from '../src/services/discord';
 import {
+  applyRuntimeOverrides,
   createRuntimeConfigProvider,
   resolveRuntime,
   type RuntimeRow,
 } from '../src/runtime-config';
-import { configEnv, jsonResponse, testConfig } from './support';
+import { configEnv, createMemoryThrottle, jsonResponse, testConfig } from './support';
 import type { Queues } from '../src/queues';
 import type { GmailGateway } from '../src/gmail/client';
 import type { LookupHost } from '../src/security/outbound';
@@ -32,6 +33,7 @@ const emptyRow: RuntimeRow = {
   ai_api_key: null,
   ai_model: null,
   ai_timeout_ms: null,
+  ai_daily_cap: null,
   discord_bot_token: null,
   discord_channel_id: null,
   discord_timeout_ms: null,
@@ -144,11 +146,16 @@ function createAppWithRuntime(
     queues: createQueues(),
     gmail: createGmail(),
     ai: createAiClient(runtime),
+    aiBudget: {
+      consume: vi.fn(async () => ({ allowed: true, used: 1 })),
+      usedToday: vi.fn(async () => 0),
+    },
     discord: createDiscordClient(runtime),
     cipher,
     pubsubVerifier: { verify: vi.fn(async () => true) },
     logger: createLogger('silent', 'test'),
     stateKey,
+    throttle: createMemoryThrottle(),
     lookupHost,
   });
   return { app, db, state, runtime };
@@ -199,6 +206,59 @@ describe('runtime config precedence', () => {
     expect(runtime.ai.baseUrl).toBe('https://api.openai.com/v1');
   });
 
+  it('reads PUBLIC_BASE_URL from the environment and derives URLs from it', () => {
+    const runtime = resolveRuntime(
+      emptyRow,
+      {
+        ...configEnv(config),
+        PUBLIC_BASE_URL: 'https://bridge.example/some/path',
+        PUBSUB_AUDIENCE: undefined,
+      },
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.publicBaseUrl).toBe('https://bridge.example');
+    expect(runtime.sources.publicBaseUrl).toBe('environment');
+    expect(runtime.google.redirectUri).toBe(
+      'https://bridge.example/auth/google/callback',
+    );
+    expect(runtime.pubsub.pushEndpoint).toBe(
+      'https://bridge.example/webhook/gmail',
+    );
+    expect(runtime.pubsub.audience).toBe(
+      'https://bridge.example/webhook/gmail',
+    );
+    expect(runtime.sources.pubsubAudience).toBe('derived');
+    expect(runtime.dashboardUrl).toBe('https://bridge.example/dashboard');
+    expect(runtime.sources.dashboardUrl).toBe('derived');
+  });
+
+  it('lets an explicit PUBSUB_AUDIENCE env beat the derived audience', () => {
+    const env = {
+      ...configEnv(config),
+      PUBLIC_BASE_URL: 'https://bridge.example',
+      PUBSUB_AUDIENCE: 'https://custom.example/webhook/gmail',
+    };
+    const runtime = resolveRuntime(
+      emptyRow,
+      env,
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+
+    expect(runtime.pubsub.audience).toBe(
+      'https://custom.example/webhook/gmail',
+    );
+    expect(runtime.sources.pubsubAudience).toBe('environment');
+
+    const patched = applyRuntimeOverrides(runtime, {
+      publicBaseUrl: 'https://other.example',
+    });
+    expect(patched.pubsub.audience).toBe(
+      'https://custom.example/webhook/gmail',
+    );
+    expect(patched.sources.pubsubAudience).toBe('environment');
+  });
+
   it('applies built-in defaults when nothing is configured', () => {
     const runtime = resolveRuntime(
       emptyRow,
@@ -208,11 +268,31 @@ describe('runtime config precedence', () => {
 
     expect(runtime.ai.baseUrl).toBe('https://api.openai.com/v1');
     expect(runtime.ai.timeoutMs).toBe(30_000);
+    expect(runtime.ai.dailyCap).toBe(200);
+    expect(runtime.sources.aiDailyCap).toBe('default');
     expect(runtime.discord.timeoutMs).toBe(10_000);
     expect(runtime.discord.maxChunks).toBe(3);
     expect(runtime.messageBodyMaxChars).toBe(20_000);
     expect(runtime.publicBaseUrl).toBeNull();
     expect(runtime.sources.aiModel).toBe('default');
+  });
+
+  it('allows zero as an unlimited daily AI cap from the database or env', () => {
+    const fromDb = resolveRuntime(
+      { ...emptyRow, ai_daily_cap: 0 },
+      { ...configEnv(config), AI_DAILY_CAP: '50' },
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+    expect(fromDb.ai.dailyCap).toBe(0);
+    expect(fromDb.sources.aiDailyCap).toBe('database');
+
+    const fromEnv = resolveRuntime(emptyRow, { AI_DAILY_CAP: '0' }, {
+      googleClientSecret: null,
+      aiApiKey: null,
+      discordBotToken: null,
+    });
+    expect(fromEnv.ai.dailyCap).toBe(0);
+    expect(fromEnv.sources.aiDailyCap).toBe('environment');
   });
 
   it('applies a patch without touching unrelated fields', async () => {
@@ -237,6 +317,24 @@ describe('runtime config precedence', () => {
     expect(next.config.sections.discord.channelId.value).toBe(
       '123456789012345678',
     );
+  });
+
+  it('saves a zero daily AI cap through the dashboard patch', async () => {
+    const { db, runtime } = createMemoryDbWithRuntime({ ...emptyRow });
+    const next = await applyConfigPatch(
+      {
+        db,
+        runtime,
+        gmail: createGmail(),
+        cipher,
+        logger: createLogger('silent', 'test'),
+        ownerId: 'owner-1',
+      },
+      { aiDailyCap: 0 },
+    );
+
+    expect(next.config.sections.ai.dailyCap.value).toBe(0);
+    expect(next.config.sections.ai.dailyCap.source).toBe('database');
   });
 });
 

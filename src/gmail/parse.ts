@@ -6,6 +6,7 @@ export interface MessageMetadata {
   subject: string;
   snippet: string;
   receivedAt: Date;
+  isBulk: boolean;
 }
 
 export interface MessageContent extends MessageMetadata {
@@ -26,6 +27,7 @@ export function extractMessageMetadata(
     return found?.value ?? '';
   };
 
+  const precedence = header('Precedence').trim().toLowerCase();
   const internalDate = Number(message.internalDate);
   return {
     gmailMessageId: message.id,
@@ -35,6 +37,11 @@ export function extractMessageMetadata(
     receivedAt: Number.isFinite(internalDate)
       ? new Date(internalDate)
       : new Date(),
+    isBulk:
+      header('List-Unsubscribe').trim().length > 0 ||
+      precedence === 'bulk' ||
+      precedence === 'list' ||
+      precedence === 'junk',
   };
 }
 

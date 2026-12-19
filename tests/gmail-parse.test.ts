@@ -28,7 +28,39 @@ describe('extractMessageMetadata', () => {
       subject: 'Hi',
       snippet: 'hello there',
       receivedAt: new Date(1700000000000),
+      isBulk: false,
     });
+  });
+
+  it('flags bulk mail from List-Unsubscribe and Precedence headers', () => {
+    const headers = (extra: Array<{ name: string; value: string }>) => ({
+      id: 'msg-2',
+      payload: {
+        headers: [{ name: 'From', value: 'news@example.com' }, ...extra],
+      },
+    });
+
+    expect(
+      extractMessageMetadata(
+        headers([{ name: 'List-Unsubscribe', value: '<mailto:u@example.com>' }]),
+      ).isBulk,
+    ).toBe(true);
+    expect(
+      extractMessageMetadata(headers([{ name: 'Precedence', value: 'bulk' }]))
+        .isBulk,
+    ).toBe(true);
+    expect(
+      extractMessageMetadata(headers([{ name: 'Precedence', value: 'list' }]))
+        .isBulk,
+    ).toBe(true);
+    expect(
+      extractMessageMetadata(headers([{ name: 'Precedence', value: 'junk' }]))
+        .isBulk,
+    ).toBe(true);
+    expect(
+      extractMessageMetadata(headers([{ name: 'Precedence', value: 'first-class' }]))
+        .isBulk,
+    ).toBe(false);
   });
 
   it('throws when the message id is missing', () => {

@@ -15,6 +15,7 @@ import {
 } from '../queues';
 import type { RedisClient } from '../redis';
 import type { AiClient } from '../services/ai';
+import type { AiBudgetStore } from '../services/ai-budget';
 import { deliverDelivery, enqueueDueDeliveries } from '../services/deliveries';
 import type { DiscordClient } from '../services/discord';
 import { listActiveMailboxIds } from '../services/mailboxes';
@@ -30,6 +31,7 @@ export interface WorkerDeps {
   queues: Queues;
   gmail: GmailGateway;
   ai: AiClient;
+  aiBudget: AiBudgetStore;
   discord: DiscordClient;
   cipher: TokenCipher;
   logger: Logger;
@@ -71,6 +73,7 @@ export function createWorkers(deps: WorkerDeps): Worker[] {
           db: deps.db,
           logger: deps.logger,
           ai: deps.ai,
+          aiBudget: deps.aiBudget,
           discord: deps.discord,
           settings,
           runtime: deps.runtime,
