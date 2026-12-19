@@ -4,6 +4,7 @@ import {
   createDiscordClient,
   DISCORD_MESSAGE_LIMIT,
   splitMessage,
+  type DiscordChunkProgress,
 } from '../src/services/discord';
 import { jsonResponse, testConfig, testRuntime } from './support';
 
@@ -74,6 +75,38 @@ describe('Discord client', () => {
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('resumes from a chunk index and reports progress per posted chunk', async () => {
+    const content = 'z'.repeat(4000);
+    const chunks = splitMessage(content, 3);
+    expect(chunks).toHaveLength(3);
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        jsonResponse({ id: `message-${fetchMock.mock.calls.length}` }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const progress: DiscordChunkProgress[] = [];
+    const messageId = await createDiscordClient(
+      testRuntime(testConfig()),
+    ).post('123456789012345678', content, {
+      fromIndex: 1,
+      onChunk: async (entry) => {
+        progress.push(entry);
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(messageId).toBe('message-1');
+    expect(progress).toEqual([
+      { index: 1, total: 3, messageId: 'message-1' },
+      { index: 2, total: 3, messageId: 'message-2' },
+    ]);
+    const bodies = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(init?.body as string),
+    );
+    expect(bodies.map((body) => body.content)).toEqual(chunks.slice(1));
   });
 
   it('honors retry_after on a rate limit', async () => {
