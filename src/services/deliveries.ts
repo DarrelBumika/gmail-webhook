@@ -6,6 +6,7 @@ import { redactText, runtimeSecrets } from '../redact';
 import type { RuntimeConfigProvider } from '../runtime-config';
 import { enqueueDelivery, type Queues } from '../queues';
 import type { AiClient } from './ai';
+import { nextBudgetReset, type AiBudgetStore } from './ai-budget';
 import type { DiscordClient } from './discord';
 import type { Settings } from './settings';
 
@@ -13,10 +14,13 @@ export interface DeliveryDeps {
   db: Db;
   logger: Logger;
   ai: AiClient;
+  aiBudget: AiBudgetStore;
   discord: DiscordClient;
   settings: Settings;
   runtime: RuntimeConfigProvider;
 }
+
+export const BULK_MAIL_REASON = 'bulk mail';
 
 interface DeliveryContext {
   id: string;
@@ -29,6 +33,7 @@ interface DeliveryContext {
   subject: string;
   received_at: Date;
   body_text: string;
+  is_bulk: boolean;
   mailbox_email: string;
 }
 
@@ -49,6 +54,7 @@ export async function deliverDelivery(
             m.subject,
             m.received_at,
             m.body_text,
+            m.is_bulk,
             mb.email as mailbox_email
        from deliveries d
        join messages m on m.id = d.message_id
@@ -65,6 +71,25 @@ export async function deliverDelivery(
   if (['delivered', 'failed', 'skipped'].includes(delivery.status)) return;
   if (!deps.settings.enabled) {
     deps.logger.debug({ deliveryId }, 'delivery paused');
+    return;
+  }
+
+  if (delivery.is_bulk) {
+    await deps.db.query(
+      `update deliveries
+          set status = 'skipped',
+              ai_decision = 'skip',
+              ai_reason = $2,
+              ai_model = null,
+              attempts = $3,
+              last_error = null,
+              next_retry_at = null,
+              failed_stage = null,
+              updated_at = now()
+        where id = $1`,
+      [delivery.id, BULK_MAIL_REASON, currentAttempt],
+    );
+    deps.logger.info({ deliveryId: delivery.id }, 'delivery skipped as bulk mail');
     return;
   }
 
@@ -90,6 +115,31 @@ export async function deliverDelivery(
 
   try {
     if (!aiOutput) {
+      const budget = await deps.aiBudget.consume(runtime.ai.dailyCap);
+      if (!budget.allowed) {
+        await deps.db.query(
+          `update deliveries
+              set last_error = $2,
+                  next_retry_at = $3,
+                  updated_at = now()
+            where id = $1 and status = 'pending'`,
+          [
+            delivery.id,
+            `daily AI budget reached (${budget.used}/${runtime.ai.dailyCap})`,
+            nextBudgetReset(),
+          ],
+        );
+        deps.logger.warn(
+          {
+            deliveryId: delivery.id,
+            used: budget.used,
+            dailyCap: runtime.ai.dailyCap,
+          },
+          'delivery deferred: daily AI budget reached',
+        );
+        return;
+      }
+
       const decision = await deps.ai.analyze(
         {
           mailbox: delivery.mailbox_email,

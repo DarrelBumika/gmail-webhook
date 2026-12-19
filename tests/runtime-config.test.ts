@@ -33,6 +33,7 @@ const emptyRow: RuntimeRow = {
   ai_api_key: null,
   ai_model: null,
   ai_timeout_ms: null,
+  ai_daily_cap: null,
   discord_bot_token: null,
   discord_channel_id: null,
   discord_timeout_ms: null,
@@ -145,6 +146,10 @@ function createAppWithRuntime(
     queues: createQueues(),
     gmail: createGmail(),
     ai: createAiClient(runtime),
+    aiBudget: {
+      consume: vi.fn(async () => ({ allowed: true, used: 1 })),
+      usedToday: vi.fn(async () => 0),
+    },
     discord: createDiscordClient(runtime),
     cipher,
     pubsubVerifier: { verify: vi.fn(async () => true) },
@@ -263,11 +268,31 @@ describe('runtime config precedence', () => {
 
     expect(runtime.ai.baseUrl).toBe('https://api.openai.com/v1');
     expect(runtime.ai.timeoutMs).toBe(30_000);
+    expect(runtime.ai.dailyCap).toBe(200);
+    expect(runtime.sources.aiDailyCap).toBe('default');
     expect(runtime.discord.timeoutMs).toBe(10_000);
     expect(runtime.discord.maxChunks).toBe(3);
     expect(runtime.messageBodyMaxChars).toBe(20_000);
     expect(runtime.publicBaseUrl).toBeNull();
     expect(runtime.sources.aiModel).toBe('default');
+  });
+
+  it('allows zero as an unlimited daily AI cap from the database or env', () => {
+    const fromDb = resolveRuntime(
+      { ...emptyRow, ai_daily_cap: 0 },
+      { ...configEnv(config), AI_DAILY_CAP: '50' },
+      { googleClientSecret: null, aiApiKey: null, discordBotToken: null },
+    );
+    expect(fromDb.ai.dailyCap).toBe(0);
+    expect(fromDb.sources.aiDailyCap).toBe('database');
+
+    const fromEnv = resolveRuntime(emptyRow, { AI_DAILY_CAP: '0' }, {
+      googleClientSecret: null,
+      aiApiKey: null,
+      discordBotToken: null,
+    });
+    expect(fromEnv.ai.dailyCap).toBe(0);
+    expect(fromEnv.sources.aiDailyCap).toBe('environment');
   });
 
   it('applies a patch without touching unrelated fields', async () => {
@@ -292,6 +317,24 @@ describe('runtime config precedence', () => {
     expect(next.config.sections.discord.channelId.value).toBe(
       '123456789012345678',
     );
+  });
+
+  it('saves a zero daily AI cap through the dashboard patch', async () => {
+    const { db, runtime } = createMemoryDbWithRuntime({ ...emptyRow });
+    const next = await applyConfigPatch(
+      {
+        db,
+        runtime,
+        gmail: createGmail(),
+        cipher,
+        logger: createLogger('silent', 'test'),
+        ownerId: 'owner-1',
+      },
+      { aiDailyCap: 0 },
+    );
+
+    expect(next.config.sections.ai.dailyCap.value).toBe(0);
+    expect(next.config.sections.ai.dailyCap.source).toBe('database');
   });
 });
 

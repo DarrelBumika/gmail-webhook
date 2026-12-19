@@ -14,6 +14,7 @@ export interface RuntimeRow {
   ai_api_key: string | null;
   ai_model: string | null;
   ai_timeout_ms: number | null;
+  ai_daily_cap: number | null;
   discord_bot_token: string | null;
   discord_channel_id: string | null;
   discord_timeout_ms: number | null;
@@ -49,6 +50,7 @@ export interface RuntimeConfig {
     apiKey: string | null;
     model: string | null;
     timeoutMs: number;
+    dailyCap: number;
     configured: boolean;
   };
   discord: {
@@ -80,6 +82,7 @@ export interface RuntimeSources {
   dashboardUrl: ConfigSource;
   messageBodyMaxChars: ConfigSource;
   aiTimeoutMs: ConfigSource;
+  aiDailyCap: ConfigSource;
   discordTimeoutMs: ConfigSource;
   discordMaxChunks: ConfigSource;
 }
@@ -96,6 +99,7 @@ export interface ConfigPatch {
   clearAiApiKey?: boolean;
   aiModel?: string | null;
   aiTimeoutMs?: number;
+  aiDailyCap?: number;
   discordBotToken?: string;
   clearDiscordBotToken?: boolean;
   discordChannelId?: string | null;
@@ -113,6 +117,7 @@ export interface RuntimeConfigProvider {
 
 const DEFAULT_AI_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_AI_TIMEOUT_MS = 30_000;
+const DEFAULT_AI_DAILY_CAP = 200;
 const DEFAULT_DISCORD_TIMEOUT_MS = 10_000;
 const DEFAULT_DISCORD_MAX_CHUNKS = 3;
 const DEFAULT_BODY_MAX_CHARS = 20_000;
@@ -145,6 +150,21 @@ function number(
   }
   const parsed = Number(envValue);
   if (envValue && Number.isFinite(parsed) && parsed > 0) {
+    return { value: Math.trunc(parsed), source: 'environment' };
+  }
+  return { value: fallback, source: 'default' };
+}
+
+function nonNegativeNumber(
+  dbValue: number | null | undefined,
+  envValue: string | null,
+  fallback: number,
+): { value: number; source: ConfigSource } {
+  if (typeof dbValue === 'number' && Number.isFinite(dbValue) && dbValue >= 0) {
+    return { value: Math.trunc(dbValue), source: 'database' };
+  }
+  const parsed = Number(envValue);
+  if (envValue && Number.isFinite(parsed) && parsed >= 0) {
     return { value: Math.trunc(parsed), source: 'environment' };
   }
   return { value: fallback, source: 'default' };
@@ -252,6 +272,11 @@ export function resolveRuntime(
     text(env.AI_TIMEOUT_MS),
     DEFAULT_AI_TIMEOUT_MS,
   );
+  const aiDailyCap = nonNegativeNumber(
+    row?.ai_daily_cap ?? null,
+    text(env.AI_DAILY_CAP),
+    DEFAULT_AI_DAILY_CAP,
+  );
   const discordTimeout = number(
     row?.discord_timeout_ms ?? null,
     text(env.DISCORD_TIMEOUT_MS),
@@ -294,6 +319,7 @@ export function resolveRuntime(
       apiKey: aiApiKey.value,
       model: aiModel.value,
       timeoutMs: aiTimeout.value,
+      dailyCap: aiDailyCap.value,
       configured: Boolean(aiBaseUrl.value && aiApiKey.value && aiModel.value),
     },
     discord: {
@@ -337,6 +363,7 @@ export function resolveRuntime(
             : 'default',
       messageBodyMaxChars: bodyMaxChars.source,
       aiTimeoutMs: aiTimeout.source,
+      aiDailyCap: aiDailyCap.source,
       discordTimeoutMs: discordTimeout.source,
       discordMaxChunks: discordMaxChunks.source,
     },
@@ -375,6 +402,8 @@ export function applyRuntimeOverrides(
       ? patch.aiApiKey
       : base.ai.apiKey;
   const aiModel = patch.aiModel !== undefined ? patch.aiModel : base.ai.model;
+  const aiDailyCap =
+    patch.aiDailyCap !== undefined ? patch.aiDailyCap : base.ai.dailyCap;
   const discordBotToken = patch.clearDiscordBotToken
     ? null
     : patch.discordBotToken !== undefined
@@ -440,6 +469,7 @@ export function applyRuntimeOverrides(
       baseUrl: aiBaseUrl,
       apiKey: aiApiKey,
       model: aiModel,
+      dailyCap: aiDailyCap,
       configured: Boolean(aiBaseUrl && aiApiKey && aiModel),
     },
     discord: {
@@ -475,6 +505,10 @@ export function applyRuntimeOverrides(
           ? 'database'
           : base.sources.aiApiKey,
       aiModel: patch.aiModel !== undefined ? 'database' : base.sources.aiModel,
+      aiDailyCap:
+        patch.aiDailyCap !== undefined
+          ? 'database'
+          : base.sources.aiDailyCap,
       discordBotToken:
         patch.clearDiscordBotToken || patch.discordBotToken !== undefined
           ? 'database'
@@ -514,7 +548,7 @@ export function createRuntimeConfigProvider(deps: {
     const { rows } = await deps.db.query<RuntimeRow>(
       `select google_client_id, google_client_secret, pubsub_topic, pubsub_audience,
               pubsub_service_account, ai_base_url, ai_api_key, ai_model, ai_timeout_ms,
-              discord_bot_token, discord_channel_id, discord_timeout_ms,
+              ai_daily_cap, discord_bot_token, discord_channel_id, discord_timeout_ms,
               discord_max_chunks, public_base_url, message_body_max_chars
          from runtime_config
         where id = 1`,

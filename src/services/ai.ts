@@ -28,6 +28,8 @@ export interface AiClient {
 
 const PERMANENT_STATUS = new Set([400, 401, 403, 404, 413, 422]);
 
+export const MAX_RESPONSE_TOKENS = 512;
+
 const decisionSchema = z.object({
   notify: z.boolean(),
   message: z.string().default(''),
@@ -63,6 +65,7 @@ export async function analyzeWithRuntime(
   const request = {
     model: runtime.ai.model,
     temperature: settings.temperature,
+    max_tokens: MAX_RESPONSE_TOKENS,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: settings.systemPrompt },

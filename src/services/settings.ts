@@ -70,6 +70,12 @@ export async function updateSettings(
   return toSettings(rows[0]);
 }
 
+function escapePromptDelimiters(value: string): string {
+  // The default template wraps untrusted fields in <email_body>. Neutralize any
+  // tag-like email_body fragments in the values so a message cannot close it.
+  return value.replace(/<(\s*\/?\s*email_body\b)/gi, '&lt;$1');
+}
+
 export function renderUserPrompt(
   template: string,
   input: {
@@ -81,11 +87,11 @@ export function renderUserPrompt(
   },
 ): string {
   const values: Record<string, string> = {
-    mailbox: input.mailbox,
-    sender: input.sender,
-    subject: input.subject,
+    mailbox: escapePromptDelimiters(input.mailbox),
+    sender: escapePromptDelimiters(input.sender),
+    subject: escapePromptDelimiters(input.subject),
     receivedAt: input.receivedAt.toISOString(),
-    body: input.body,
+    body: escapePromptDelimiters(input.body),
   };
   return template.replace(
     /\{(mailbox|sender|subject|receivedAt|body)\}/g,

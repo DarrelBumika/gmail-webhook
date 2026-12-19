@@ -19,6 +19,7 @@ import { NotConfiguredError } from './errors';
 import { createConfigApi } from './services/config-api';
 import { applyConfigPatch } from './services/config-store';
 import type { AiClient } from './services/ai';
+import type { AiBudgetStore } from './services/ai-budget';
 import type { DiscordClient } from './services/discord';
 import type { GmailGateway } from './gmail/client';
 import type { Logger } from './logger';
@@ -59,6 +60,7 @@ export interface AppDeps {
   queues: Queues;
   gmail: GmailGateway;
   ai: AiClient;
+  aiBudget: AiBudgetStore;
   discord: DiscordClient;
   cipher: TokenCipher;
   pubsubVerifier: PubSubVerifier;
@@ -471,14 +473,20 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get('/stats', auth, async (_req, res) => {
-    const [stats, deliveryJobs, syncJobs] = await Promise.all([
+    const [stats, deliveryJobs, syncJobs, aiUsedToday, runtime] = await Promise.all([
       getStats(deps.db),
       deps.queues.delivery.getJobCounts('waiting', 'active', 'delayed', 'failed'),
       deps.queues.sync.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+      deps.aiBudget.usedToday(),
+      deps.runtime.get(),
     ]);
 
     res.json({
       ...stats,
+      aiBudget: {
+        usedToday: aiUsedToday,
+        dailyCap: runtime.ai.dailyCap,
+      },
       queues: { delivery: deliveryJobs, sync: syncJobs },
     });
   });

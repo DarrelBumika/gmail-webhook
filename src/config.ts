@@ -34,6 +34,7 @@ const envSchema = z
     AI_API_KEY: z.string().min(1).optional(),
     AI_MODEL: z.string().min(1).optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+    AI_DAILY_CAP: z.coerce.number().int().min(0).max(100_000).default(200),
 
     DISCORD_BOT_TOKEN: z.string().min(1).optional(),
     DISCORD_CHANNEL_ID: z

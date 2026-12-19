@@ -44,6 +44,7 @@ export interface ConfigView {
       apiKey: SecretView;
       model: FieldView;
       timeoutMs: NumberFieldView;
+      dailyCap: NumberFieldView;
       configured: boolean;
     };
     discord: {
@@ -132,8 +133,13 @@ export function toConfigView(config: RuntimeConfig): ConfigView {
       ai: {
         baseUrl: field(config.ai.baseUrl, config.sources.aiBaseUrl),
         apiKey: secret(config.ai.apiKey, config.sources.aiApiKey),
-                model: field(config.ai.model, config.sources.aiModel),
+        model: field(config.ai.model, config.sources.aiModel),
         timeoutMs: numberField(config.ai.timeoutMs, config.sources.aiTimeoutMs),
+        dailyCap: {
+          value: config.ai.dailyCap,
+          source: config.sources.aiDailyCap,
+          configured: config.ai.dailyCap >= 0,
+        },
         configured: config.ai.configured,
       },
       discord: {

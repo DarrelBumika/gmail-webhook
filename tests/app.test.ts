@@ -67,6 +67,7 @@ const runtimeRow = {
   ai_api_key: null,
   ai_model: null,
   ai_timeout_ms: null,
+  ai_daily_cap: null,
   discord_bot_token: null,
   discord_channel_id: null,
   discord_timeout_ms: null,
@@ -295,6 +296,10 @@ function build(options: {
     queues,
     gmail,
     ai,
+    aiBudget: {
+      consume: vi.fn(async () => ({ allowed: true, used: 1 })),
+      usedToday: vi.fn(async () => 4),
+    },
     discord,
     cipher,
     pubsubVerifier,
@@ -758,6 +763,7 @@ describe('app', () => {
       .expect(200);
 
     expect(response.body.delivered).toBe(8);
+    expect(response.body.aiBudget).toEqual({ usedToday: 4, dailyCap: 200 });
     expect(response.body.queues.delivery.waiting).toBe(1);
   });
 });

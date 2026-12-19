@@ -69,6 +69,7 @@ describe('AI client', () => {
     const body = JSON.parse(init.body);
     expect(body.model).toBe('test-model');
     expect(body.temperature).toBe(0.2);
+    expect(body.max_tokens).toBe(512);
     expect(body.response_format).toEqual({ type: 'json_object' });
     expect(body.messages[0].content).toBe('Triage this email.');
     expect(body.messages[1].content).toContain('Alice <alice@example.com>');
