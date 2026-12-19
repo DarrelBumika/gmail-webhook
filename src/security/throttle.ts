@@ -1,35 +1,38 @@
-const WINDOW_MS = 15 * 60 * 1000;
-const MAX_ATTEMPTS = 10;
+export const THROTTLE_WINDOW_MS = 15 * 60 * 1000;
+export const MAX_ATTEMPTS = 10;
 
-interface Attempt {
-  count: number;
-  resetAt: number;
+export interface ThrottleRedis {
+  incr(key: string): Promise<number>;
+  pexpire(key: string, milliseconds: number): Promise<number>;
+  get(key: string): Promise<string | null>;
+  del(key: string): Promise<number>;
 }
 
-const attempts = new Map<string, Attempt>();
-
-export function isThrottled(key: string): boolean {
-  const entry = attempts.get(key);
-  if (!entry) return false;
-  if (entry.resetAt <= Date.now()) {
-    attempts.delete(key);
-    return false;
-  }
-  return entry.count >= MAX_ATTEMPTS;
+export interface ThrottleStore {
+  isThrottled(key: string): Promise<boolean>;
+  recordFailure(key: string): Promise<void>;
+  clearFailures(key: string): Promise<void>;
 }
 
-export function recordFailure(key: string): void {
-  const now = Date.now();
-  const entry = attempts.get(key);
-
-  if (!entry || entry.resetAt <= now) {
-    attempts.set(key, { count: 1, resetAt: now + WINDOW_MS });
-    return;
-  }
-
-  entry.count += 1;
+function redisKey(key: string): string {
+  return `auth:throttle:${key}`;
 }
 
-export function clearFailures(key: string): void {
-  attempts.delete(key);
+export function createRedisThrottle(redis: ThrottleRedis): ThrottleStore {
+  return {
+    async isThrottled(key) {
+      const count = Number((await redis.get(redisKey(key))) ?? 0);
+      return count >= MAX_ATTEMPTS;
+    },
+
+    async recordFailure(key) {
+      const id = redisKey(key);
+      await redis.incr(id);
+      await redis.pexpire(id, THROTTLE_WINDOW_MS);
+    },
+
+    async clearFailures(key) {
+      await redis.del(redisKey(key));
+    },
+  };
 }

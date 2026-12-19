@@ -10,13 +10,17 @@ import type { GmailGateway } from '../src/gmail/client';
 import { createLogger } from '../src/logger';
 import type { Queues } from '../src/queues';
 import { createOAuthState } from '../src/security/state';
+import {
+  MAX_ATTEMPTS,
+  type ThrottleStore,
+} from '../src/security/throttle';
 import type { PubSubVerifier } from '../src/security/pubsub';
 import type { AiClient } from '../src/services/ai';
 import type { DiscordClient } from '../src/services/discord';
 import type { MailboxRow } from '../src/services/mailboxes';
 import { createRuntimeConfigProvider } from '../src/runtime-config';
 import type { SettingsRow } from '../src/services/settings';
-import { configEnv, testConfig } from './support';
+import { configEnv, createMemoryThrottle, testConfig } from './support';
 
 const key = Buffer.alloc(32, 3);
 const config = testConfig();
@@ -266,6 +270,7 @@ function build(options: {
   deliveryDetail?: Record<string, unknown> | null;
   settings?: SettingsRow;
   config?: ReturnType<typeof testConfig>;
+  throttle?: ThrottleStore;
 } = {}) {
   const { queues, syncAdd, deliveryAdd } = createQueues();
   const { gmail, stopWatch, revokeToken } = createGmail();
@@ -295,6 +300,7 @@ function build(options: {
     pubsubVerifier,
     logger: createLogger('silent', 'test'),
     stateKey: deriveStateKey(key),
+    throttle: options.throttle ?? createMemoryThrottle(),
   });
 
   return {
@@ -358,6 +364,45 @@ describe('app', () => {
       .post('/dashboard/api/login')
       .send({ password: 'not-the-password' })
       .expect(401);
+  });
+
+  it('throttles repeated dashboard login failures through the shared store', async () => {
+    const throttle = createMemoryThrottle();
+    const first = build({ throttle });
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      await request(first.app)
+        .post('/dashboard/api/login')
+        .send({ password: 'not-the-password' })
+        .expect(401);
+    }
+    await request(first.app)
+      .post('/dashboard/api/login')
+      .send({ password: config.DASHBOARD_PASSWORD })
+      .expect(429);
+
+    const restarted = build({ throttle });
+    await request(restarted.app)
+      .post('/dashboard/api/login')
+      .send({ password: config.DASHBOARD_PASSWORD })
+      .expect(429);
+  });
+
+  it('throttles repeated API key failures', async () => {
+    const { app } = build({});
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      await request(app)
+        .get('/mailboxes')
+        .set('x-api-key', `wrong-key-${attempt}`)
+        .expect(401);
+    }
+    await request(app)
+      .get('/mailboxes')
+      .set('x-api-key', 'wrong-key-again')
+      .expect(429);
+    await request(app)
+      .get('/mailboxes')
+      .set('x-api-key', config.API_KEY)
+      .expect(429);
   });
 
   it('reports a dashboard login that is not configured', async () => {
