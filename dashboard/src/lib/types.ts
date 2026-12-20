@@ -7,6 +7,10 @@ export interface Stats {
   delivered: number;
   failed: number;
   skipped: number;
+  aiBudget: {
+    usedToday: number;
+    dailyCap: number;
+  };
   queues: {
     delivery: QueueCounts;
     sync: QueueCounts;
@@ -130,6 +134,7 @@ export interface ConfigView {
       apiKey: SecretView;
       model: FieldView;
       timeoutMs: NumberFieldView;
+      dailyCap: NumberFieldView;
       configured: boolean;
     };
     discord: {

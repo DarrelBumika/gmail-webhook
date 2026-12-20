@@ -46,6 +46,14 @@ export function verifySessionToken(
   return true;
 }
 
+function decodeCookieValue(value: string): string | undefined {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
 export function readCookie(
   header: string | undefined,
   name: string,
@@ -56,7 +64,7 @@ export function readCookie(
     const index = part.indexOf('=');
     if (index < 0) continue;
     if (part.slice(0, index).trim() !== name) continue;
-    return decodeURIComponent(part.slice(index + 1).trim());
+    return decodeCookieValue(part.slice(index + 1).trim());
   }
   return undefined;
 }

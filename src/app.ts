@@ -19,6 +19,7 @@ import { NotConfiguredError } from './errors';
 import { createConfigApi } from './services/config-api';
 import { applyConfigPatch } from './services/config-store';
 import type { AiClient } from './services/ai';
+import type { AiBudgetStore } from './services/ai-budget';
 import type { DiscordClient } from './services/discord';
 import type { GmailGateway } from './gmail/client';
 import type { Logger } from './logger';
@@ -33,11 +34,7 @@ import {
   SESSION_MAX_AGE_SECONDS,
   verifySessionToken,
 } from './security/session';
-import {
-  clearFailures,
-  isThrottled,
-  recordFailure,
-} from './security/throttle';
+import type { ThrottleStore } from './security/throttle';
 import type { PubSubVerifier } from './security/pubsub';
 import type { LookupHost } from './security/outbound';
 import { retryDelivery } from './services/deliveries';
@@ -64,11 +61,13 @@ export interface AppDeps {
   queues: Queues;
   gmail: GmailGateway;
   ai: AiClient;
+  aiBudget: AiBudgetStore;
   discord: DiscordClient;
   cipher: TokenCipher;
   pubsubVerifier: PubSubVerifier;
   logger: Logger;
   stateKey: Buffer;
+  throttle: ThrottleStore;
   healthCheck?: () => Promise<void>;
   lookupHost?: LookupHost;
 }
@@ -112,7 +111,7 @@ const aiTestBody = z.object({
 
 export function createApp(deps: AppDeps): Express {
   const app = express();
-  const auth = requireAuth(deps.config);
+  const auth = requireAuth(deps.config, deps.throttle);
   const ownerId = deps.config.DEFAULT_OWNER_ID;
 
   app.disable('x-powered-by');
@@ -246,14 +245,14 @@ export function createApp(deps: AppDeps): Express {
     return timingSafeEqual(digest(input), digest(expected));
   };
 
-  app.post('/dashboard/api/login', (req, res) => {
+  app.post('/dashboard/api/login', async (req, res) => {
     if (!dashboardPassword || !sessionSecret) {
       res.status(503).json({ error: 'not_configured' });
       return;
     }
 
-    const ip = req.ip ?? 'unknown';
-    if (isThrottled(ip)) {
+    const throttleKey = `login:${req.ip ?? 'unknown'}`;
+    if (await deps.throttle.isThrottled(throttleKey)) {
       res.status(429).json({ error: 'throttled' });
       return;
     }
@@ -262,12 +261,12 @@ export function createApp(deps: AppDeps): Express {
     const password = typeof body?.password === 'string' ? body.password : '';
 
     if (!passwordMatches(password, dashboardPassword)) {
-      recordFailure(ip);
+      await deps.throttle.recordFailure(throttleKey);
       res.status(401).json({ error: 'invalid_password' });
       return;
     }
 
-    clearFailures(ip);
+    await deps.throttle.clearFailures(throttleKey);
     res.cookie(
       SESSION_COOKIE_NAME,
       createSessionToken(sessionSecret, SESSION_MAX_AGE_SECONDS),
@@ -478,14 +477,20 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get('/stats', auth, async (_req, res) => {
-    const [stats, deliveryJobs, syncJobs] = await Promise.all([
+    const [stats, deliveryJobs, syncJobs, aiUsedToday, runtime] = await Promise.all([
       getStats(deps.db),
       deps.queues.delivery.getJobCounts('waiting', 'active', 'delayed', 'failed'),
       deps.queues.sync.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+      deps.aiBudget.usedToday(),
+      deps.runtime.get(),
     ]);
 
     res.json({
       ...stats,
+      aiBudget: {
+        usedToday: aiUsedToday,
+        dailyCap: runtime.ai.dailyCap,
+      },
       queues: { delivery: deliveryJobs, sync: syncJobs },
     });
   });
