@@ -221,19 +221,30 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
 
-    const profile = await deps.gmail.getProfile(tokens.refreshToken);
-    const watch = await deps.gmail.watch(tokens.refreshToken, topic);
+    let mailbox;
+    try {
+      const profile = await deps.gmail.getProfile(tokens.refreshToken);
+      const watch = await deps.gmail.watch(tokens.refreshToken, topic);
+      mailbox = await upsertMailbox(deps.db, {
+        ownerId: stateOwner,
+        email: profile.email,
+        encryptedRefreshToken: deps.cipher.encrypt(tokens.refreshToken),
+        historyId: profile.historyId,
+        watchExpiresAt: watch.expiration,
+      });
+      await enqueueSync(deps.queues, mailbox.id, 'manual');
+    } catch (error) {
+      deps.logger.warn({ err: error }, 'OAuth mailbox setup failed');
+      await oauthResult(req, res, 400, {
+        error: 'oauth_setup_failed',
+        detail: 'Mailbox setup failed',
+      });
+      return;
+    }
 
-    const mailbox = await upsertMailbox(deps.db, {
-      ownerId: stateOwner,
-      email: profile.email,
-      encryptedRefreshToken: deps.cipher.encrypt(tokens.refreshToken),
-      historyId: profile.historyId,
-      watchExpiresAt: watch.expiration,
+    await oauthResult(req, res, 200, {
+      mailbox: toPublicMailbox(mailbox),
     });
-
-    await enqueueSync(deps.queues, mailbox.id, 'manual');
-    oauthResult(req, res, 200, { mailbox: toPublicMailbox(mailbox) });
   });
 
   const dashboardPassword = deps.config.DASHBOARD_PASSWORD;

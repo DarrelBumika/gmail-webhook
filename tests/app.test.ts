@@ -665,6 +665,42 @@ describe('app', () => {
     expect(gmail.exchangeCode).not.toHaveBeenCalled();
   });
 
+  it('rejects a replayed OAuth state', async () => {
+    const { app, gmail } = build({});
+    vi.mocked(gmail.exchangeCode).mockResolvedValue({
+      refreshToken: 'refresh-token',
+    });
+    const state = createOAuthState(deriveStateKey(key), 'owner-1');
+    await request(app)
+      .get('/auth/google/callback')
+      .query({ code: 'auth-code', state })
+      .expect(302);
+
+    const replay = await request(app)
+      .get('/auth/google/callback')
+      .query({ code: 'auth-code', state })
+      .expect(302);
+
+    expect(replay.headers.location).toContain('error=invalid_state');
+    expect(gmail.exchangeCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('redirects with an error when OAuth mailbox setup fails', async () => {
+    const { app, gmail } = build({});
+    vi.mocked(gmail.exchangeCode).mockResolvedValue({
+      refreshToken: 'refresh-token',
+    });
+    vi.mocked(gmail.getProfile).mockRejectedValue(new Error('profile failed'));
+    const state = createOAuthState(deriveStateKey(key), 'owner-1');
+
+    const response = await request(app)
+      .get('/auth/google/callback')
+      .query({ code: 'auth-code', state })
+      .expect(302);
+
+    expect(response.headers.location).toContain('error=oauth_setup_failed');
+  });
+
   it('reads settings', async () => {
     const { app } = build({});
     const response = await request(app)
