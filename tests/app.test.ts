@@ -371,6 +371,14 @@ describe('app', () => {
       .expect(401);
   });
 
+  it('treats a malformed session cookie as unauthenticated', async () => {
+    const { app } = build({});
+    await request(app)
+      .get('/mailboxes')
+      .set('cookie', 'gmail_dashboard_session=%')
+      .expect(401);
+  });
+
   it('throttles repeated dashboard login failures through the shared store', async () => {
     const throttle = createMemoryThrottle();
     const first = build({ throttle });
