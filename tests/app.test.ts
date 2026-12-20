@@ -435,12 +435,24 @@ describe('app', () => {
 
   it('clears the dashboard session on logout', async () => {
     const { app } = build({});
+    const login = await request(app)
+      .post('/dashboard/api/login')
+      .send({ password: config.DASHBOARD_PASSWORD })
+      .expect(200);
+    const setCookie = login.headers['set-cookie'] as unknown as string[];
+    const cookie = String(setCookie?.[0]).split(';')[0] ?? '';
+
+    await request(app).get('/mailboxes').set('cookie', cookie).expect(200);
+
     const logout = await request(app)
       .post('/dashboard/api/logout')
+      .set('cookie', cookie)
       .expect(204);
 
-    const setCookie = logout.headers['set-cookie'] as unknown as string[];
-    expect(setCookie?.[0]).toContain('gmail_dashboard_session=');
+    const setCookieOut = logout.headers['set-cookie'] as unknown as string[];
+    expect(setCookieOut?.[0]).toContain('gmail_dashboard_session=');
+
+    await request(app).get('/mailboxes').set('cookie', cookie).expect(401);
   });
 
   it('reports an unauthenticated dashboard session', async () => {

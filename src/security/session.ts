@@ -14,6 +14,12 @@ export function createSessionToken(secret: string, ttlSeconds: number): string {
   return `${expiresAt}.${sign(secret, expiresAt)}`;
 }
 
+const revokedSessionTokens = new Set<string>();
+
+export function revokeSessionToken(token: string | undefined): void {
+  if (token) revokedSessionTokens.add(token);
+}
+
 export function verifySessionToken(
   secret: string,
   token: string | undefined,
@@ -30,9 +36,14 @@ export function verifySessionToken(
 
   const expected = Buffer.from(sign(secret, expiresAt));
   const received = Buffer.from(signature);
-  return (
-    expected.length === received.length && timingSafeEqual(expected, received)
-  );
+  if (
+    expected.length !== received.length ||
+    !timingSafeEqual(expected, received)
+  ) {
+    return false;
+  }
+  if (revokedSessionTokens.has(token)) return false;
+  return true;
 }
 
 function decodeCookieValue(value: string): string | undefined {

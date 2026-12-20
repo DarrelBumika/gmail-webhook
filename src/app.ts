@@ -29,6 +29,7 @@ import { createOAuthState, verifyOAuthState } from './security/state';
 import {
   createSessionToken,
   readCookie,
+  revokeSessionToken,
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
   verifySessionToken,
@@ -303,7 +304,10 @@ export function createApp(deps: AppDeps): Express {
     });
   });
 
-  app.post('/dashboard/api/logout', (_req, res) => {
+  app.post('/dashboard/api/logout', (req, res) => {
+    revokeSessionToken(
+      readCookie(req.header('cookie'), SESSION_COOKIE_NAME),
+    );
     res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
     res.status(204).end();
   });

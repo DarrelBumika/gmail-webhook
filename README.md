@@ -257,7 +257,7 @@ The dashboard is a React + Vite single-page app in `dashboard/`. `npm run dev:da
 | Activity | Filter by status, inspect body/AI output/reason/error, retry a delivery |
 | Discord | Bot and channel status, send a test message |
 
-Authentication uses `DASHBOARD_PASSWORD` (16+ characters) and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production), signed with a `DASHBOARD_SESSION_SECRET` of 32+ characters. Login failures and invalid API-key attempts are throttled per client IP in Redis (10 failures per 15-minute window, keys `auth:throttle:login:<ip>` and `auth:throttle:api-key:<ip>`), so throttle state survives restarts and is shared across processes. The browser holds only the session cookie and calls same-origin `/dashboard/api` routes; the API key (32+ characters) never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
+Authentication uses `DASHBOARD_PASSWORD` (16+ characters) and a signed, httpOnly session cookie (7 days, `SameSite=Lax`, `Secure` in production), signed with a `DASHBOARD_SESSION_SECRET` of 32+ characters. Login failures and invalid API-key attempts are throttled per client IP in Redis (10 failures per 15-minute window, keys `auth:throttle:login:<ip>` and `auth:throttle:api-key:<ip>`), so throttle state survives restarts and is shared across processes. Logout also revokes the session token server-side in the current process, so a captured cookie no longer authenticates there. The browser holds only the session cookie and calls same-origin `/dashboard/api` routes; the API key (32+ characters) never reaches it (it is for programmatic clients). Logging in is the only way to reach dashboard pages.
 
 ## Delivery reliability
 

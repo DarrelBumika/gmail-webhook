@@ -52,6 +52,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/messages.ts` — monitoring queries for the dashboard.
 - `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
+- `src/security/session.ts` — dashboard session token, cookie reading, server-side revocation on logout.
 - `src/security/` — OAuth state (one-time use, replay rejected), API key/auth middleware, Redis-backed login/API-key throttle, Pub/Sub OIDC verification.
 - `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`; `007_discord_chunk_progress.sql` adds `deliveries.discord_chunks_sent`; `008_ai_controls.sql` adds `messages.is_bulk` and `runtime_config.ai_daily_cap`.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
