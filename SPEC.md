@@ -243,7 +243,7 @@ OAuth connect flow: the dashboard links to the API's `/auth/google`; the browser
 | `GET /health` | none | Database and Redis health |
 | `GET /stats` | API key | Status counts, queue health, and today's AI calls (`aiBudget`) |
 | `GET /auth/google` | API key | Redirect to Google OAuth |
-| `GET /auth/google/callback` | signed state | Save tokens, start watch, queue sync, redirect to `DASHBOARD_URL` |
+| `GET /auth/google/callback` | signed state (one-time use) | Save tokens, start watch, queue sync, redirect to `DASHBOARD_URL`; failures after the code exchange redirect with an error |
 | `POST /webhook/gmail` | Pub/Sub OIDC | Queue a sync; ack with `204` |
 | `GET /mailboxes` | API key | List mailboxes |
 | `DELETE /mailboxes/:id` | API key | Disconnect and delete |
