@@ -9,6 +9,7 @@ describe('loadConfig', () => {
     expect(config.PROCESS_ROLE).toBe('all');
     expect(config.AI_BASE_URL).toBe('https://api.openai.com/v1');
     expect(config.DISCORD_MAX_CHUNKS).toBe(3);
+    expect(config.AI_DAILY_CAP).toBe(200);
     expect(config.DASHBOARD_URL).toBeUndefined();
   });
 
@@ -92,6 +93,29 @@ describe('loadConfig', () => {
     ).toThrow(/DASHBOARD_PASSWORD/);
   });
 
+  it('enforces stronger minimum lengths for auth secrets', () => {
+    expect(() => loadConfig({ ...baseEnv, API_KEY: 'a'.repeat(31) })).toThrow(
+      /API_KEY/,
+    );
+    expect(
+      loadConfig({ ...baseEnv, API_KEY: 'a'.repeat(32) }).API_KEY,
+    ).toHaveLength(32);
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_PASSWORD: 'a'.repeat(15) }),
+    ).toThrow(/DASHBOARD_PASSWORD/);
+    expect(
+      loadConfig({ ...baseEnv, DASHBOARD_PASSWORD: 'a'.repeat(16) })
+        .DASHBOARD_PASSWORD,
+    ).toHaveLength(16);
+    expect(() =>
+      loadConfig({ ...baseEnv, DASHBOARD_SESSION_SECRET: 'a'.repeat(31) }),
+    ).toThrow(/DASHBOARD_SESSION_SECRET/);
+    expect(
+      loadConfig({ ...baseEnv, DASHBOARD_SESSION_SECRET: 'a'.repeat(32) })
+        .DASHBOARD_SESSION_SECRET,
+    ).toHaveLength(32);
+  });
+
   it('leaves the dashboard login disabled when the credentials are unset', () => {
     const config = loadConfig({
       ...baseEnv,
@@ -124,5 +148,18 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...baseEnv, DASHBOARD_URL: '' }).DASHBOARD_URL).toBe(
       undefined,
     );
+  });
+
+  it('accepts PUBLIC_BASE_URL and treats an empty value as unset', () => {
+    expect(
+      loadConfig({ ...baseEnv, PUBLIC_BASE_URL: 'https://bridge.example' })
+        .PUBLIC_BASE_URL,
+    ).toBe('https://bridge.example');
+    expect(
+      loadConfig({ ...baseEnv, PUBLIC_BASE_URL: '' }).PUBLIC_BASE_URL,
+    ).toBeUndefined();
+    expect(() =>
+      loadConfig({ ...baseEnv, PUBLIC_BASE_URL: 'not-a-url' }),
+    ).toThrow(/PUBLIC_BASE_URL/);
   });
 });

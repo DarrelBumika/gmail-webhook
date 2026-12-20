@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { RequestHandler } from 'express';
 import type { Config } from '../config';
 import { readCookie, SESSION_COOKIE_NAME, verifySessionToken } from './session';
+import type { ThrottleStore } from './throttle';
 
 function hash(value: string): Buffer {
   return createHash('sha256').update(value).digest();
@@ -37,18 +38,33 @@ export function isAuthenticated(
   );
 }
 
-export function requireAuth(config: Config): RequestHandler {
-  return (req, res, next) => {
-    const ok = isAuthenticated(
-      config,
-      req.header('authorization'),
-      req.header('x-api-key'),
-      req.header('cookie'),
-    );
-    if (!ok) {
-      res.status(401).json({ error: 'unauthorized' });
-      return;
+export function requireAuth(
+  config: Config,
+  throttle: ThrottleStore,
+): RequestHandler {
+  return async (req, res, next) => {
+    const authorization = req.header('authorization');
+    const headerKey = req.header('x-api-key');
+    const key = providedApiKey(authorization, headerKey);
+    const throttleKey = `api-key:${req.ip ?? 'unknown'}`;
+
+    try {
+      if (key && (await throttle.isThrottled(throttleKey))) {
+        res.status(429).json({ error: 'throttled' });
+        return;
+      }
+
+      const ok = isAuthenticated(config, authorization, headerKey, req.header('cookie'));
+      if (!ok) {
+        if (key) await throttle.recordFailure(throttleKey);
+        res.status(401).json({ error: 'unauthorized' });
+        return;
+      }
+
+      if (key) await throttle.clearFailures(throttleKey);
+      next();
+    } catch (error) {
+      next(error);
     }
-    next();
   };
 }
