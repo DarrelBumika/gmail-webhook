@@ -19,6 +19,31 @@ describe('TokenCipher', () => {
     expect(cipher.decrypt(encrypted)).toBe('refresh-token-value');
   });
 
+  it('carries a key id in the payload', () => {
+    const cipher = new TokenCipher(key);
+    const encrypted = cipher.encrypt('refresh-token-value');
+    const parts = encrypted.split('.');
+    expect(parts[0]).toBe('v1');
+    expect(parts[1]).toHaveLength(32);
+    expect(cipher.decrypt(encrypted)).toBe('refresh-token-value');
+  });
+
+  it('rejects payloads encrypted with a different key id', () => {
+    const cipher = new TokenCipher(key);
+    const encrypted = cipher.encrypt('refresh-token-value');
+    const wrong = new TokenCipher(Buffer.alloc(32, 9));
+    expect(() => wrong.decrypt(encrypted)).toThrow(/key id mismatch/);
+  });
+
+  it('still decrypts legacy payloads without a key id', () => {
+    const cipher = new TokenCipher(key);
+    const encrypted = cipher.encrypt('legacy-value');
+    const legacy = encrypted.split('.').slice(0, 1).concat(
+      encrypted.split('.').slice(2),
+    ).join('.');
+    expect(cipher.decrypt(legacy)).toBe('legacy-value');
+  });
+
   it('rejects tampered ciphertext', () => {
     const cipher = new TokenCipher(key);
     const encrypted = cipher.encrypt('refresh-token-value');

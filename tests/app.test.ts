@@ -152,7 +152,7 @@ function createDb(
         rowCount: 1,
       };
     }
-    if (sql.includes('where owner_id = $1 and email = $2')) {
+    if (sql.includes('lower(email) = lower($2)')) {
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
     if (sql.includes('order by created_at asc')) {

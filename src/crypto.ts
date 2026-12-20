@@ -1,12 +1,17 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   createHmac,
   randomBytes,
 } from 'node:crypto';
 
 const VERSION = 'v1';
 const IV_BYTES = 12;
+
+function keyIdFor(key: Buffer): string {
+  return createHash('sha256').update(key).digest('hex').slice(0, 32);
+}
 
 export function parseEncryptionKey(raw: string): Buffer {
   const value = raw.trim();
@@ -29,8 +34,11 @@ export function parseEncryptionKey(raw: string): Buffer {
 }
 
 export class TokenCipher {
+  private readonly keyId: string;
+
   constructor(private readonly key: Buffer) {
     if (key.length !== 32) throw new Error('cipher key must be 32 bytes');
+    this.keyId = keyIdFor(key);
   }
 
   encrypt(plaintext: string): string {
@@ -43,6 +51,7 @@ export class TokenCipher {
     const tag = cipher.getAuthTag();
     return [
       VERSION,
+      this.keyId,
       iv.toString('base64url'),
       tag.toString('base64url'),
       encrypted.toString('base64url'),
@@ -50,11 +59,30 @@ export class TokenCipher {
   }
 
   decrypt(payload: string): string {
-    const [version, ivPart, tagPart, dataPart] = payload.split('.');
+    const parts = payload.split('.');
+    if (parts.length === 5) {
+      if (parts[0] !== VERSION || !parts[1] || !parts[2] || !parts[3] || !parts[4]) {
+        throw new Error('invalid ciphertext format');
+      }
+      if (parts[1] !== this.keyId) {
+        throw new Error('encryption key id mismatch');
+      }
+      const [, , ivPart, tagPart, dataPart] = parts;
+      return this.decryptParts(ivPart, tagPart, dataPart);
+    }
+    if (parts.length !== 4) throw new Error('invalid ciphertext format');
+    const [version, ivPart, tagPart, dataPart] = parts;
     if (version !== VERSION || !ivPart || !tagPart || !dataPart) {
       throw new Error('invalid ciphertext format');
     }
+    return this.decryptParts(ivPart, tagPart, dataPart);
+  }
 
+  private decryptParts(
+    ivPart: string,
+    tagPart: string,
+    dataPart: string,
+  ): string {
     try {
       const decipher = createDecipheriv(
         'aes-256-gcm',

@@ -105,7 +105,7 @@ To exercise the webhook locally without Google, set `PUBSUB_VERIFY=false`, then 
 | `DATABASE_URL` | — | Postgres connection string |
 | `REDIS_URL` | `redis://localhost:6379` | BullMQ and cache |
 | `API_KEY` | — | 32+ characters; programmatic API auth and server-side dashboard calls |
-| `TOKEN_ENCRYPTION_KEY` | — | 32 bytes raw, 64 hex, or base64; encrypts Gmail refresh tokens |
+| `TOKEN_ENCRYPTION_KEY` | — | 32 bytes raw, 64 hex, or base64; encrypts Gmail refresh tokens. Payloads carry a key id (`v1.<keyId>.<iv>.<tag>.<data>`); legacy payloads without a key id are still readable |
 | `DEFAULT_OWNER_ID` | `default` | Single-owner deployment |
 | `PROCESS_ROLE` | `all` | `all`, `api`, or `worker` |
 
@@ -398,7 +398,7 @@ Keep one worker replica: it owns the cron schedules. Back up `TOKEN_ENCRYPTION_K
 ### Notes
 
 - Compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from `PUBLIC_BASE_URL` (environment or dashboard), falling back to the Google redirect URI or `DASHBOARD_URL`. Edit `x-app-env`, not per-service copies.
-- Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. `IMAGE_TAG` is required: pin it to an immutable release tag or commit sha; `latest` is not published.
+- Production pulls `IMAGE_REPO:IMAGE_TAG` from GHCR and does not build. `IMAGE_TAG` is required: pin it to an immutable release tag or commit sha; `latest` is not published. Base images are digest-pinned, and services set `no-new-privileges`, `cap_drop: ALL`, memory limits, and `read_only` (with a `/tmp` tmpfs) for the app containers.
 - The pipeline workflow audits both packages (`npm audit --omit=dev` and `npm --prefix dashboard audit --omit=dev`) before image publishing; actions are SHA-pinned and Dependabot keeps npm (root and dashboard), Docker, and Actions dependencies updated.
 - Migrations run automatically as the one-shot `migrate` service before api/worker on every `up -d`; it is idempotent and exits 0 when there is nothing to apply. If it fails, api and worker do not start, so check `docker compose -f docker-compose.prod.yml logs migrate`. To run them by hand (debugging), use `docker compose -f docker-compose.prod.yml run --rm migrate`.
 - `TOKEN_ENCRYPTION_KEY` must never change after the first mailbox is connected.
@@ -431,16 +431,16 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
 | `GET /health` | none | Database and Redis health |
-| `GET /stats` | API key | Delivery counts and queue health |
+| `GET /stats` | API key | Delivery counts, queue health, AI call counter (owner-scoped) |
 | `GET /auth/google` | API key | Redirect to Google OAuth |
 | `GET /auth/google/callback` | signed state | Save tokens, start watch, queue initial sync, return to the dashboard |
 | `POST /webhook/gmail` | Pub/Sub OIDC | Queue a sync; ack unknown mailboxes with `204` |
 | `GET /mailboxes` | API key | List mailboxes, tokens omitted |
 | `DELETE /mailboxes/:id` | API key | Stop watch, revoke token, delete data |
 | `POST /mailboxes/:id/resync` | API key | Queue a manual sync |
-| `GET /messages` | API key | Paginated message list |
-| `GET /deliveries` | API key | Paginated delivery list, filter by status |
-| `GET /deliveries/:id` | API key | Delivery detail: body, AI output, reason, errors |
+| `GET /messages` | API key | Paginated message list (owner-scoped) |
+| `GET /deliveries` | API key | Paginated delivery list, filter by status (owner-scoped) |
+| `GET /deliveries/:id` | API key | Delivery detail: body, AI output, reason, errors (owner-scoped) |
 | `POST /deliveries/:id/retry` | API key | Resume a failed delivery |
 | `GET /settings` | API key | Prompt, model, channel, pause state |
 | `PUT /settings` | API key | Update settings |
@@ -485,7 +485,7 @@ Send the API key as `x-api-key: <key>` or `Authorization: Bearer <key>` for prog
 - Gmail history `404` triggers a fallback resync from `last_synced_at`; the profile `historyId` is read before listing.
 - Gmail `invalid_grant` sets the mailbox to `error` with `reconnect_required` and a reason, stopping fallback retries until it is reconnected via OAuth.
 - Failed BullMQ sync and delivery jobs are retained (last 100 per queue), so `GET /stats` reports failed job counts.
-- Refresh tokens are AES-256-GCM encrypted. Rotating `TOKEN_ENCRYPTION_KEY` makes them unreadable.
+- Refresh tokens are AES-256-GCM encrypted, with a key id in the payload; the current key id is checked on decrypt. Changing `TOKEN_ENCRYPTION_KEY` makes previously stored tokens unreadable, so back it up with the database.
 - Bodies are decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`; attachments are never fetched.
 - Retention purge deletes messages older than `MESSAGE_RETENTION_DAYS` (default 30); deliveries cascade. `ai_raw` is no longer written (legacy values cleared by migration `006`).
 - The AI receives only sender, subject, timestamp, mailbox, and capped body. Email content is untrusted; never let it override the system prompt. Bulk mail (`List-Unsubscribe` or `Precedence: bulk|list|junk`) is skipped before the call, daily AI calls are capped by `AI_DAILY_CAP` (Redis, visible on `/stats`), and delimiter tags in substituted values are escaped.

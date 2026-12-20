@@ -489,7 +489,7 @@ export function createApp(deps: AppDeps): Express {
 
   app.get('/stats', auth, async (_req, res) => {
     const [stats, deliveryJobs, syncJobs, aiUsedToday, runtime] = await Promise.all([
-      getStats(deps.db),
+      getStats(deps.db, ownerId),
       deps.queues.delivery.getJobCounts('waiting', 'active', 'delayed', 'failed'),
       deps.queues.sync.getJobCounts('waiting', 'active', 'delayed', 'failed'),
       deps.aiBudget.usedToday(),
@@ -512,7 +512,7 @@ export function createApp(deps: AppDeps): Express {
       res.status(400).json({ error: 'invalid_request' });
       return;
     }
-    res.json(await listMessages(deps.db, parsed.data));
+    res.json(await listMessages(deps.db, ownerId, parsed.data));
   });
 
   app.get('/deliveries', auth, async (req, res) => {
@@ -521,7 +521,7 @@ export function createApp(deps: AppDeps): Express {
       res.status(400).json({ error: 'invalid_request' });
       return;
     }
-    res.json(await listDeliveries(deps.db, parsed.data));
+    res.json(await listDeliveries(deps.db, ownerId, parsed.data));
   });
 
   app.get('/deliveries/:id', auth, async (req, res) => {
@@ -531,7 +531,7 @@ export function createApp(deps: AppDeps): Express {
       return;
     }
 
-    const delivery = await getDeliveryDetail(deps.db, parsedId.data.id);
+    const delivery = await getDeliveryDetail(deps.db, ownerId, parsedId.data.id);
     if (!delivery) {
       res.status(404).json({ error: 'not_found' });
       return;

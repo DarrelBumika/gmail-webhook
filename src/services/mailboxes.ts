@@ -47,7 +47,7 @@ export async function getMailboxByEmail(
   email: string,
 ): Promise<MailboxRow | null> {
   const { rows } = await db.query<MailboxRow>(
-    'select * from mailboxes where owner_id = $1 and email = $2',
+    'select * from mailboxes where owner_id = $1 and lower(email) = lower($2)',
     [ownerId, email],
   );
   return rows[0] ?? null;
