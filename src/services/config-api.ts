@@ -63,6 +63,7 @@ const configPatchSchema = z
     clearAiApiKey: z.boolean().optional(),
     aiModel: z.string().trim().min(1).max(200).optional(),
     aiTimeoutMs: z.coerce.number().int().min(1000).max(600_000).optional(),
+    aiDailyCap: z.coerce.number().int().min(0).max(100_000).optional(),
     discordBotToken: secretValue.optional(),
     clearDiscordBotToken: z.boolean().optional(),
     discordChannelId: channelValue.nullable().optional(),

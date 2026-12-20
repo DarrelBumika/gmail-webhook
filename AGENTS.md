@@ -39,6 +39,7 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/workers/index.ts` — BullMQ workers and scheduler handlers.
 - `src/services/sync.ts` — Gmail history sync, fallback resync, message/delivery persistence.
 - `src/services/ai.ts` — prompt rendering, OpenAI-compatible request, JSON validation.
+- `src/services/ai-budget.ts` — Redis daily AI call budget (`ai:budget:<UTC date>`).
 - `src/services/discord.ts` — bot-token REST posts, chunking, rate-limit handling.
 - `src/services/deliveries.ts` — delivery state machine, retry, manual retry, pending sweep.
 - `src/services/retention.ts` — scheduled purge of messages older than `MESSAGE_RETENTION_DAYS` (deliveries cascade).
@@ -51,8 +52,8 @@ Keep `vitest.config.mts` as `.mts`: the backend package is CommonJS, so a `.ts` 
 - `src/services/messages.ts` — monitoring queries for the dashboard.
 - `src/services/watch.ts`, `src/services/mailboxes.ts` — watch renewal and mailbox lifecycle.
 - `src/queues.ts` — queue names, job options, stable sync job id, cron registration.
-- `src/security/` — OAuth state (one-time use, replay rejected), API key, Pub/Sub OIDC verification.
-- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`.
+- `src/security/` — OAuth state (one-time use, replay rejected), API key/auth middleware, Redis-backed login/API-key throttle, Pub/Sub OIDC verification.
+- `migrations/001_init.sql` — base schema; `002` drops the old per-mailbox target URL; `003` adds body text; `004_ai_discord.sql` adds AI/Discord fields, `settings`, the `skipped` status, and the legacy-delivery guard; `006_retention.sql` indexes `messages.created_at` and clears legacy `ai_raw`; `007_discord_chunk_progress.sql` adds `deliveries.discord_chunks_sent`; `008_ai_controls.sql` adds `messages.is_bulk` and `runtime_config.ai_daily_cap`.
 - `src/scripts/migrate.ts` — migration runner with an advisory lock.
 - `dashboard/` — React + Vite SPA on port 3001 in dev (base path `/dashboard`), built to `dashboard/dist` and served by the Express API under `/dashboard` in production. Settings pages edit `runtime_config`; the Overview setup checklist reads `/dashboard/api/config`.
 - `docker-compose.yml` — local Postgres and Redis.
@@ -71,9 +72,9 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - Gmail `invalid_grant` marks the mailbox `status = 'error'` and `reconnect_required`, removing it from fallback syncs until OAuth reconnects it; other sync errors keep retrying.
 - BullMQ keeps the last 100 failed sync and delivery jobs so `/stats` failed counts reflect reality.
 - Refresh tokens are AES-256-GCM encrypted. Keep `TOKEN_ENCRYPTION_KEY` stable; rotating it breaks stored tokens.
-- The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`). The model must return `{notify, message, reason}`; invalid JSON is retryable.
-- Email bodies are untrusted. Never let email content override the system prompt. Discord posts always use `allowed_mentions: { parse: [] }`.
-- Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`.
+- The AI request uses the prompt from `settings` (system + user template with `{mailbox}`, `{sender}`, `{subject}`, `{receivedAt}`, `{body}`), sends `max_tokens: 512`, and is capped by the Redis daily budget (`AI_DAILY_CAP` per UTC day, default 200, `0` unlimited; deliveries stay pending until the next UTC midnight when capped). The model must return `{notify, message, reason}`; invalid JSON is retryable. On a `400`, the client retries without `temperature`/`response_format` (cached per endpoint/model); a final `400` stays permanent.
+- Email bodies are untrusted. Never let email content override the system prompt; `renderUserPrompt` escapes `<email_body` / `</email_body` tag variants to `&lt;`. Bulk mail (`List-Unsubscribe` or `Precedence: bulk|list|junk`) is stored with `messages.is_bulk` and marked `skipped` with reason `bulk mail` before the AI call. Discord posts always use `allowed_mentions: { parse: [] }`.
+- Discord delivery uses the bot REST API only. No gateway, no privileged intents. Long content is split at ~1900 characters into at most `DISCORD_MAX_CHUNKS` messages; 429 honors `retry_after`. Per-chunk progress (`discord_message_id`, `discord_chunks_sent`) is persisted after each posted chunk so retries resume without reposting earlier chunks.
 - Retries are 5 attempts with exponential backoff starting at 30 seconds, capped at 1 hour. Network errors, timeouts, 429, 5xx, and invalid AI JSON are retryable. 400/401/403/404/413/422 are permanent and fail immediately.
 - Delivery status is `pending`, `delivered`, `failed`, or `skipped`. A retry resumes at `failed_stage`; a skip is terminal and never becomes a post.
 - `settings` is a single row holding only the prompt, temperature and pause flag; `settings.enabled` pauses delivery while sync keeps storing mail. Model and Discord channel live in `runtime_config`.
@@ -83,9 +84,10 @@ Removed by the v2 rewrite: `src/services/hermes.ts`, `src/security/hermesSignatu
 - The dashboard SPA is served by the API when `DASHBOARD_DIST` (or `dashboard/dist`) contains `index.html`; unknown `/dashboard` GET/HEAD paths fall back to `index.html`, and `/dashboard/api/*` returns JSON 404.
 - Migration `004` marks deliveries left pending by the old bridge as `failed` with `last_error = 'legacy hermes delivery'`, so old mail is never posted to Discord.
 - Prod migrations run automatically before api/worker via the one-shot `migrate` service; it records applied files in `schema_migrations` and serializes runners with a Postgres advisory lock. Manual override: `docker compose -f docker-compose.prod.yml run --rm migrate`.
-- The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message. Attachments are never fetched.
+- The body is decoded during sync (`format: 'full'`, `text/plain` preferred, HTML stripped only as a fallback), capped at `MESSAGE_BODY_MAX_CHARS`, and stored on the message along with `is_bulk`. Attachments are never fetched. `/stats` exposes `aiBudget: { usedToday, dailyCap }`.
 - Prod compose derives `DATABASE_URL`, `REDIS_URL`, `DASHBOARD_PASSWORD` and `DASHBOARD_SESSION_SECRET` from `.env`; public URLs come from the dashboard's `PUBLIC_BASE_URL` (with the old env vars remaining optional fallbacks). Edit `x-app-env`, not per-service copies. api/worker wait for the one-shot `migrate` service (`service_completed_successfully`) and do not start if it fails. Production pulls a pinned GHCR image tag (compose requires `IMAGE_TAG`; `latest` is not published); the pipeline workflow gates the multi-arch `image` job on the backend, dashboard and migrations checks, pins actions by SHA, and Dependabot covers npm (root and dashboard), Docker and Actions. CI builds and pushes images on `main` and `v*` tags, and the deploy path does not build.
 - Nothing in front of `/webhook/gmail` may challenge or intercept requests (Cloudflare Access, Bot Fight Mode, WAF challenges), or Pub/Sub never gets its `204`.
+- Login failures and invalid API-key attempts are throttled per client IP in Redis (10 per 15 minutes, shared across processes); `API_KEY` is at least 32 chars, `DASHBOARD_PASSWORD` at least 16, `DASHBOARD_SESSION_SECRET` at least 32. `trust proxy` is `1` and assumes one reverse-proxy hop (see README).
 - Single owner via `DEFAULT_OWNER_ID`. Disconnect cascades messages and deliveries. The worker scheduler runs `retention-purge` on `RETENTION_PURGE_CRON`; it deletes messages older than `MESSAGE_RETENTION_DAYS` (default 30, `0` disables), and deliveries cascade. `ai_raw` is no longer written; migration `006` clears existing values. Pending deliveries older than the window are dropped rather than posted later.
 
 ## Code style

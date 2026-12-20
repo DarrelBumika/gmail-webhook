@@ -11,7 +11,9 @@ import { createLogger } from './logger';
 import { createQueues, registerSchedules } from './queues';
 import { createRedis } from './redis';
 import { createPubSubVerifier } from './security/pubsub';
+import { createRedisThrottle } from './security/throttle';
 import { createAiClient } from './services/ai';
+import { createAiBudget } from './services/ai-budget';
 import { createDiscordClient } from './services/discord';
 import { withTimeout } from './util';
 import { createWorkers } from './workers';
@@ -34,8 +36,10 @@ async function main(): Promise<void> {
   const runtime = createRuntimeConfigProvider({ db, cipher, logger });
   const gmail = createGmailGateway(runtime);
   const ai = createAiClient(runtime);
+  const aiBudget = createAiBudget(redis);
   const discord = createDiscordClient(runtime);
   const pubsubVerifier = createPubSubVerifier(runtime);
+  const throttle = createRedisThrottle(redis);
 
   let server: Server | undefined;
   let workers: Worker[] = [];
@@ -49,11 +53,13 @@ async function main(): Promise<void> {
       queues,
       gmail,
       ai,
+      aiBudget,
       discord,
       cipher,
       pubsubVerifier,
       logger,
       stateKey,
+      throttle,
       healthCheck: async () => {
         await withTimeout(
           db.query('select 1'),
@@ -84,6 +90,7 @@ async function main(): Promise<void> {
       queues,
       gmail,
       ai,
+      aiBudget: createAiBudget(workerRedis),
       discord,
       cipher,
       logger,

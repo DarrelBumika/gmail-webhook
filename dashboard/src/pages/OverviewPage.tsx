@@ -77,6 +77,14 @@ export function OverviewPage() {
           <Stat label="Pending" value={stats.pending} />
           <Stat label="Failed" value={stats.failed} />
           <Stat label="Skipped" value={stats.skipped} />
+          <Stat
+            label="AI calls today"
+            value={
+              stats.aiBudget.dailyCap > 0
+                ? `${stats.aiBudget.usedToday}/${stats.aiBudget.dailyCap}`
+                : stats.aiBudget.usedToday
+            }
+          />
         </div>
       ) : null}
 
@@ -117,7 +125,7 @@ export function OverviewPage() {
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+function Stat({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="card">
       <div className="stat-label">{label}</div>

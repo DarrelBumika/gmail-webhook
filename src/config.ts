@@ -13,7 +13,7 @@ const envSchema = z
     DATABASE_URL: z.string().min(1),
     REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
 
-    API_KEY: z.string().min(16),
+    API_KEY: z.string().min(32),
     TOKEN_ENCRYPTION_KEY: z.string().min(1),
     DEFAULT_OWNER_ID: z.string().min(1).default('default'),
 
@@ -34,6 +34,7 @@ const envSchema = z
     AI_API_KEY: z.string().min(1).optional(),
     AI_MODEL: z.string().min(1).optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+    AI_DAILY_CAP: z.coerce.number().int().min(0).max(100_000).default(200),
 
     DISCORD_BOT_TOKEN: z.string().min(1).optional(),
     DISCORD_CHANNEL_ID: z
@@ -47,13 +48,17 @@ const envSchema = z
       (value) => (value === '' || value === undefined ? undefined : value),
       z.string().url().optional(),
     ),
+    PUBLIC_BASE_URL: z.preprocess(
+      (value) => (value === '' || value === undefined ? undefined : value),
+      z.string().url().optional(),
+    ),
     DASHBOARD_PASSWORD: z.preprocess(
       (value) => (value === '' || value === undefined ? undefined : value),
-      z.string().min(8).optional(),
+      z.string().min(16).optional(),
     ),
     DASHBOARD_SESSION_SECRET: z.preprocess(
       (value) => (value === '' || value === undefined ? undefined : value),
-      z.string().min(16).optional(),
+      z.string().min(32).optional(),
     ),
     DASHBOARD_DIST: z.preprocess(
       (value) => (value === '' || value === undefined ? undefined : value),
